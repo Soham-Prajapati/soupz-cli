@@ -6,7 +6,7 @@ export const CloudMixin = {
         if (this._cloudKitchen) {
             if (showBanner) {
                 console.log(chalk.green('\n  ☁️  Cloud Kitchen is already running!'));
-                this._cloudKitchen.showStatus();
+                this._cloudKitchen.showStatus?.();
             }
             return;
         }
@@ -36,6 +36,12 @@ export const CloudMixin = {
         }
 
         const log = silent ? () => {} : (...a) => console.log(...a);
+        const port = this._cloudKitchen?.tunnelPort;
+        if (!port) {
+            log(chalk.red('\n  ✖ No tunnel listener available. Run /tunnel in the session that owns the daemon.'));
+            return;
+        }
+        const { runtimeTunnelBaseUrls } = await import('../../packages/remote-server/src/shared.js');
         const providerRaw = String(process.env.SOUPZ_TUNNEL_PROVIDER || 'auto').trim().toLowerCase();
         const tailscaleUrl = String(process.env.SOUPZ_TAILSCALE_DAEMON_URL || process.env.SOUPZ_TUNNEL_URL || '').trim().replace(/\/$/, '');
         const provider = providerRaw === 'auto'
@@ -48,6 +54,7 @@ export const CloudMixin = {
                 return;
             }
             this._tunnel = { proc: null, url: tailscaleUrl };
+            runtimeTunnelBaseUrls.add(tailscaleUrl);
             log(chalk.green(`\n  🌍 Tailscale Tunnel Active: ${chalk.bold(tailscaleUrl)}`));
             log(chalk.dim('     Use this URL on your phone/tablet to connect from anywhere.\n'));
             return;
@@ -57,22 +64,23 @@ export const CloudMixin = {
             log(chalk.dim('  🌍 Starting Pinggy Tunnel...'));
             
             const { spawn } = await import('child_process');
-            const port = process.env.SOUPZ_REMOTE_PORT || 7533;
             const proc = spawn('ssh', [
                 '-p', '443',
-                `-R0:localhost:${port}`,
+                `-R0:127.0.0.1:${port}`,
                 '-o', 'StrictHostKeyChecking=accept-new',
                 '-o', 'ServerAliveInterval=30',
                 'a.pinggy.io'
             ], { stdio: ['ignore', 'pipe', 'pipe'] });
             
-            this._tunnel = { proc, url: null };
+            const tunnel = { proc, url: null };
+            this._tunnel = tunnel;
             
             const onData = (data) => {
                 const line = data.toString();
                 const match = line.match(/https:\/\/[a-z0-9-.]+\.pinggy-free\.link/i);
-                if (match && !this._tunnel.url) {
-                    this._tunnel.url = match[0];
+                if (match && this._tunnel === tunnel && !tunnel.url) {
+                    tunnel.url = match[0];
+                    runtimeTunnelBaseUrls.add(tunnel.url);
                     log(chalk.green(`\n  🌍 Public Tunnel Active: ${chalk.bold(this._tunnel.url)}`));
                     log(chalk.dim('     Use this URL on your phone/tablet to connect from anywhere.\n'));
                 }
@@ -80,8 +88,13 @@ export const CloudMixin = {
             proc.stdout.on('data', onData);
             proc.stderr.on('data', onData);
 
+            const stopTunnel = () => proc.kill();
+            process.once('exit', stopTunnel);
+            proc.once('error', err => log(chalk.red(`\n  ✖ Pinggy failed: ${err.message}`)));
             proc.on('close', () => {
-                this._tunnel = null;
+                process.off('exit', stopTunnel);
+                runtimeTunnelBaseUrls.delete(tunnel.url);
+                if (this._tunnel === tunnel) this._tunnel = null;
                 log(chalk.red('\n  🌍 Tunnel closed.'));
             });
         } catch (err) {

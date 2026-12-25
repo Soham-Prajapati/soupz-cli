@@ -56,9 +56,17 @@ export const ALLOWED_ORIGINS = new Set([
         .split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean),
 ]);
 
-export function isAllowedOrigin(origin) {
+export function isAllowedOrigin(origin, allowTunnels = true) {
     if (!origin) return true;                       // non-browser caller
-    return ALLOWED_ORIGINS.has(origin.replace(/\/+$/, ''));
+    if (ALLOWED_ORIGINS.has(origin.replace(/\/+$/, ''))) return true;
+    if (!allowTunnels) return false;
+    return [...getTunnelBaseUrls(), ctx.webTunnelUrl, ctx.webappBaseUrl].some(target => {
+        if (!target) return false;
+        try {
+            const url = new URL(target);
+            return /^https?:$/.test(url.protocol) && url.origin === origin;
+        } catch { return false; }
+    });
 }
 
 // Apply middleware BEFORE any module registers routes
@@ -79,12 +87,18 @@ app.use((req, res, next) => {
 });
 
 export const server = createServer(app);
+export const tunnelServer = createServer(app);
 // WebSocket upgrades are NOT covered by CORS — the browser will happily open a
 // socket cross-origin. Without verifyClient, any page could stream from here.
 export const wss = new WebSocketServer({
-    server,
+    noServer: true,
     verifyClient: ({ origin }) => isAllowedOrigin(origin),
 });
+for (const listener of [server, tunnelServer]) {
+    listener.on('upgrade', (req, socket, head) => {
+        wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req));
+    });
+}
 wss.on('error', () => {}); // Suppress WSS errors (EADDRINUSE handled on server)
 
 // ─── Mutable runtime state (use ctx.* for cross-module mutable primitives) ───
@@ -94,6 +108,7 @@ export const ctx = {
     activePort: DEFAULT_PORT,
     silentMode: false,
     webappBaseUrl: process.env.SOUPZ_APP_URL || 'https://soupz.vercel.app',
+    webTunnelUrl: null,
     // Managed by pairing.js
     currentPairingCode: null,
     codeRefreshTimer: null,
@@ -676,9 +691,24 @@ export function unregisterFleet(id) {
 
 // ─── Auth middleware ──────────────────────────────────────────────────────────
 
+const FORWARDING_HEADERS = new Set([
+    'forwarded', 'via', 'x-forwarded', 'x-real-ip', 'cf-connecting-ip',
+    'cf-connecting-ipv6', 'cf-ray', 'true-client-ip', 'x-client-ip',
+    'fastly-client-ip', 'x-original-host', 'x-envoy-external-address',
+    'x-cluster-client-ip', 'x-proxyuser-ip', 'x-original-forwarded-for',
+]);
+
 export function isLocalRequest(req) {
-    const clientIP = req.ip || req.connection?.remoteAddress;
-    return clientIP === '127.0.0.1' || clientIP === '::1' || clientIP === '::ffff:127.0.0.1';
+    // Only the main listener can grant local access. SSH can forward arbitrary
+    // headers and its TCP peer is always loopback, even for remote clients.
+    if (req.socket?.server !== server) return false;
+    const ip = req.socket.remoteAddress;
+    if (ip !== '127.0.0.1' && ip !== '::1' && ip !== '::ffff:127.0.0.1') return false;
+    const host = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$/i.exec(req.headers.host);
+    if (!host || Number(host[1]) > 65535) return false;
+    if (Object.keys(req.headers).some(name => name.startsWith('x-forwarded-') || FORWARDING_HEADERS.has(name))) return false;
+    // A tunnel origin can use pairing and tokens, never the local bypass.
+    return isAllowedOrigin(req.headers.origin, false);
 }
 
 export function isValidSession(token) {
@@ -698,12 +728,7 @@ export function revokeSession(token) {
 
 // Middleware: require auth token for REST endpoints (except pairing)
 export function requireAuth(req, res, next) {
-    // Bypass auth for requests originating from the local machine — but only
-    // when they are not coming from a web page. A site the user visits in their
-    // browser ALSO originates from 127.0.0.1, so trusting the IP alone handed
-    // every website full access. The CORS layer rejects unknown origins first;
-    // this is the second lock, so the bypass cannot be reached cross-site.
-    if (isLocalRequest(req) && isAllowedOrigin(req.headers.origin)) {
+    if (isLocalRequest(req)) {
         return next();
     }
 
@@ -1627,6 +1652,10 @@ export function getConnections() {
 // ─── System health ────────────────────────────────────────────────────────────
 
 export function getSystemHealth() {
+    // Restricted hosts can deny uptime. Don't lose an auth_success response
+    // after consuming a one-time pairing code just because telemetry failed.
+    let uptime = null;
+    try { uptime = os.uptime(); } catch { /* unavailable */ }
     const cpus = os.cpus();
     const totalMem = os.totalmem();
     const freeMem = os.freemem();
@@ -1689,7 +1718,7 @@ export function getSystemHealth() {
         platform: os.platform(),
         arch: os.arch(),
         hostname: os.hostname(),
-        uptime: os.uptime(),
+        uptime,
         cpu: {
             model: cpus[0]?.model,
             cores: cpus.length,

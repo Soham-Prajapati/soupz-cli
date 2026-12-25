@@ -367,7 +367,9 @@ export async function initProject({ name, path, supabase, github }) {
  */
 export async function checkAgentAvailability() {
   try {
+    const t = getStoredToken();
     const res = await fetch(`${getDaemonUrl()}/api/agents?detailed=true`, {
+      headers: t ? { 'X-Soupz-Token': t } : {},
     });
     if (!res.ok) {
       return {
@@ -434,7 +436,10 @@ export async function getAgentModels({ refresh = false } = {}) {
 
 export async function checkDaemonHealth() {
   try {
-    const res = await fetch(`${getDaemonUrl()}/health`);
+    const t = getStoredToken();
+    const res = await fetch(`${getDaemonUrl()}/health`, {
+      headers: t ? { 'X-Soupz-Token': t } : {},
+    });
     const data = await res.json();
     return { online: true, version: data.version, machine: data.hostname || data.machine };
   } catch {

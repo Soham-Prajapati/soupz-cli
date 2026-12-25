@@ -161,28 +161,28 @@ function waitForPinggyUrl(proc, prefix, timeoutMs = TUNNEL_TIMEOUT_MS) {
   });
 }
 
-async function updatePairingRuntimeConfig({ webappUrl, tunnelUrls }) {
+async function updatePairingRuntimeConfig({ webappUrl, tunnelUrls, webTunnelUrl }) {
   const res = await fetch(`${BACKEND_URL}/api/system/pairing-config`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ webappUrl, tunnelUrls }),
+    body: JSON.stringify({ webappUrl, tunnelUrls, webTunnelUrl }),
   });
   if (!res.ok) throw new Error(`Failed to update pairing runtime config (${res.status})`);
   return res.json();
 }
 
-async function startFreeTunnels(webPort) {
+async function startFreeTunnels(webPort, tunnelPort) {
   log('Starting zero-config Pinggy tunnels (daemon + web)...');
 
   const sshArgs = (port) => [
     '-p', '443',
-    `-R0:localhost:${port}`,
+    `-R0:127.0.0.1:${port}`,
     '-o', 'StrictHostKeyChecking=accept-new',
     '-o', 'ServerAliveInterval=30',
     'a.pinggy.io'
   ];
 
-  daemonTunnelProc = spawn('ssh', sshArgs(REMOTE_PORT), {
+  daemonTunnelProc = spawn('ssh', sshArgs(tunnelPort), {
     cwd: REPO_ROOT,
     env: process.env,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -202,6 +202,7 @@ async function startFreeTunnels(webPort) {
   await updatePairingRuntimeConfig({
     webappUrl: 'https://soupz.vercel.app', // Force to hosted site by default for better UX
     tunnelUrls: [daemonTunnelUrl],
+    webTunnelUrl,
   });
 
   log('');
@@ -260,7 +261,7 @@ async function startBackend() {
   log(`Backend is healthy at ${BACKEND_URL}`);
 }
 
-function startDashboard(token) {
+function startDashboard(token, tunnelPort) {
   return new Promise((resolve, reject) => {
     log(`Starting dashboard with ${PM}...`);
 
@@ -270,7 +271,8 @@ function startDashboard(token) {
 
     dashboardProc = spawn(PM, devArgs, {
       cwd: DASHBOARD_DIR,
-      env: process.env,
+      // Vite rewrites Host to localhost. Its public proxy must still require auth.
+      env: { ...process.env, SOUPZ_REMOTE_PORT: String(tunnelPort) },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -348,13 +350,18 @@ process.on('SIGTERM', shutdown);
 (async function main() {
   try {
     await startBackend();
+    const configRes = await fetch(`${BACKEND_URL}/api/system/pairing-config`);
+    const { tunnelPort } = await configRes.json();
+    if (!configRes.ok || !Number.isInteger(tunnelPort) || tunnelPort <= 0 || tunnelPort === Number(REMOTE_PORT)) {
+      throw new Error('Daemon does not have a separate tunnel listener');
+    }
     let token = null;
     try {
       token = await createToken();
     } catch (err) {
       log(`Warning: pairing bootstrap failed (${err.message}). Continuing in local no-token mode.`);
     }
-    const localDashboardUrl = await startDashboard(token);
+    const localDashboardUrl = await startDashboard(token, tunnelPort);
     if (ENABLE_FREE_TUNNELS) {
       let webPort = DASHBOARD_PORT;
       try {
@@ -369,7 +376,7 @@ process.on('SIGTERM', shutdown);
       if (provider === 'tailscale') {
         await startTailscaleTunnelConfig();
       } else {
-        await startFreeTunnels(webPort);
+        await startFreeTunnels(webPort, tunnelPort);
       }
     } else {
       log('Free tunnel setup disabled by SOUPZ_ENABLE_FREE_TUNNELS. Set it to 1 (default) to auto-start cloudflared.');

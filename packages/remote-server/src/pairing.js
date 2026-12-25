@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import os from 'os';
 import {
     app,
+    tunnelServer,
     ctx,
     supabase,
     pairingCodes,
@@ -171,7 +172,21 @@ export function getCurrentCode() {
     return ctx.currentPairingCode;
 }
 
-export function validatePairingCode(code) {
+// One sliding window across both HTTP endpoints and all remote WebSockets.
+// Forwarded addresses are untrusted. Local pairing and token use stay available.
+const failedAttempts = [];
+export function tryPairingCode(req, code) {
+    const local = isLocalRequest(req);
+    const now = Date.now();
+    while (failedAttempts.length && failedAttempts[0] <= now - 60_000) failedAttempts.shift();
+    if (!local && failedAttempts.length >= 10) return { limited: true };
+
+    const token = validatePairingCode(typeof code === 'string' ? code.trim() : '');
+    if (!token && !local) failedAttempts.push(now);
+    return { token };
+}
+
+function validatePairingCode(code) {
     const data = pairingCodes.get(code);
     if (!data) return null;
     if (Date.now() > data.expiresAt) {
@@ -257,8 +272,9 @@ export function getCurrentPairingSnapshot() {
 
 // ─── Routes ───────────────────────────────────────────────────────────────────
 
-// PUBLIC: Generate a pairing code (called from laptop CLI)
+// LOCAL ONLY: Generate a pairing code (called from laptop CLI)
 app.post('/pair', (req, res) => {
+    if (!isLocalRequest(req)) return res.status(403).json({ error: 'Pairing code generation is local-only' });
     ctx.currentPairingCode = createPairingCode();
     const snapshot = getCurrentPairingSnapshot();
     if (ctx.codeRefreshCallback) ctx.codeRefreshCallback(snapshot);
@@ -335,6 +351,7 @@ app.post('/api/system/pairing-config', (req, res) => {
     if (nextWebapp) {
         ctx.webappBaseUrl = nextWebapp.replace(/\/$/, '');
     }
+    if (typeof req.body?.webTunnelUrl === 'string') ctx.webTunnelUrl = req.body.webTunnelUrl;
 
     if (Array.isArray(req.body?.tunnelUrls)) {
         runtimeTunnelBaseUrls.clear();
@@ -357,6 +374,7 @@ app.get('/api/system/pairing-config', (req, res) => {
         return res.status(403).json({ error: 'Pairing config query is local-only' });
     }
     res.json({
+        tunnelPort: tunnelServer.address()?.port,
         webappUrl: ctx.webappBaseUrl,
         tunnelUrls: getTunnelBaseUrls(),
     });
@@ -367,7 +385,8 @@ app.post('/pair/validate', (req, res) => {
     const { code } = req.body || {};
     if (!code) return res.status(400).json({ error: 'Missing pairing code' });
 
-    const token = validatePairingCode(code.toString().trim());
+    const { token, limited } = tryPairingCode(req, code);
+    if (limited) return res.status(429).json({ error: 'Too many pairing attempts' });
     if (!token) {
         return res.status(401).json({ error: 'Invalid or expired pairing code' });
     }
@@ -380,7 +399,8 @@ app.post('/pair/validate', (req, res) => {
 app.post('/api/pair', (req, res) => {
     const { code } = req.body || {};
     if (!code) return res.status(400).json({ error: 'Missing code' });
-    const token = validatePairingCode(code.toString().trim());
+    const { token, limited } = tryPairingCode(req, code);
+    if (limited) return res.status(429).json({ error: 'Too many pairing attempts', success: false });
     if (!token) return res.status(401).json({ error: 'Invalid or expired pairing code', success: false });
     if (!ctx.silentMode) console.log(`  Paired via /api/pair (code: ${code})`);
     res.json({ success: true, token, hostname: os.hostname(), expiresIn: Math.round(SESSION_EXPIRY_MS / 1000) });
