@@ -16,9 +16,8 @@ describe('public naming and persisted-data migration', () => {
         expect(packageJson.bin).toEqual({ 'soupz-cli': 'bin/soupz.js' });
         expect(packageJson.files).toContain('bin/soupz.js');
         expect(packageJson.files).not.toContain('bin/');
-        expect(packageJson.repository).toBeUndefined();
-        expect(packageJson.bugs).toBeUndefined();
-        expect(packageJson.homepage).toBeUndefined();
+        expect(packageJson.repository.url).toBe('git+https://github.com/Soham-Prajapati/soupz-cli.git');
+        expect(packageJson.bugs.url).toBe('https://github.com/Soham-Prajapati/soupz-cli/issues');
     });
 
     it('does not recursively install a workspace from the prepare hook', () => {

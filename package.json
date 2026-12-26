@@ -1,6 +1,6 @@
 {
     "name": "soupz-cli",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "description": "Code from anywhere — AI coding IDE that bridges your phone to your laptop",
     "type": "module",
     "bin": {
@@ -67,6 +67,14 @@
         "claude",
         "gemini"
     ],
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/Soham-Prajapati/soupz-cli.git"
+    },
+    "bugs": {
+        "url": "https://github.com/Soham-Prajapati/soupz-cli/issues"
+    },
+    "homepage": "https://soupz.vercel.app",
     "author": "Shubh Prajapati",
     "license": "MIT",
     "overrides": {

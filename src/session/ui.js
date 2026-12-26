@@ -26,7 +26,7 @@ ${chalk.hex('#6C63FF')('       ███████╗ ')}${chalk.hex('#A855F7'
 ${chalk.hex('#6C63FF')('       ╚════██║ ')}${chalk.hex('#A855F7')('██║   ██║')}${chalk.hex('#06B6D4')(' ██║   ██║')}${chalk.hex('#4ECDC4')(' ██╔═══╝ ')}${chalk.hex('#6BCB77')('  ███╔╝  ')}
 ${chalk.hex('#6C63FF')('       ███████║ ')}${chalk.hex('#A855F7')('╚██████╔╝')}${chalk.hex('#06B6D4')(' ╚██████╔╝')}${chalk.hex('#4ECDC4')(' ██║     ')}${chalk.hex('#6BCB77')(' ███████╗')}
 ${chalk.hex('#6C63FF')('       ╚══════╝ ')}${chalk.hex('#A855F7')(' ╚═════╝ ')}${chalk.hex('#06B6D4')('  ╚═════╝ ')}${chalk.hex('#4ECDC4')(' ╚═╝     ')}${chalk.hex('#6BCB77')(' ╚══════╝')}
-                    ${chalk.bold.hex('#4ECDC4')('S  O  U  P  Z   C  L  I')}  ${chalk.dim('v0.2.0')}
+                    ${chalk.bold.hex('#4ECDC4')('S  O  U  P  Z   C  L  I')}  ${chalk.dim('v0.3.0')}
 `;
 
 export const HR = chalk.hex('#444')('━'.repeat(65));
