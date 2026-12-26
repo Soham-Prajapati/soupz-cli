@@ -8,55 +8,30 @@ export const SUPPORTED_API_PROVIDERS = {
     anthropic: {
         name: 'Anthropic (Claude)',
         envKey: 'ANTHROPIC_API_KEY',
-        models: {
-            fast: 'claude-haiku-4-5-20251001',
-            balanced: 'claude-sonnet-4-6',
-            powerful: 'claude-opus-4-6',
-        },
         endpoint: 'https://api.anthropic.com/v1/messages',
         icon: '🧠',
     },
     openai: {
         name: 'OpenAI (GPT)',
         envKey: 'OPENAI_API_KEY',
-        models: {
-            fast: 'gpt-4o-mini',
-            balanced: 'gpt-4o',
-            powerful: 'gpt-4o',
-        },
         endpoint: 'https://api.openai.com/v1/chat/completions',
         icon: '🤖',
     },
     groq: {
         name: 'Groq (Ultra-fast)',
         envKey: 'GROQ_API_KEY',
-        models: {
-            fast: 'llama-3.1-8b-instant',
-            balanced: 'llama-3.3-70b-versatile',
-            powerful: 'llama-3.3-70b-versatile',
-        },
         endpoint: 'https://api.groq.com/openai/v1/chat/completions',
         icon: '⚡',
     },
     openrouter: {
         name: 'OpenRouter',
         envKey: 'OPENROUTER_API_KEY',
-        models: {
-            fast: 'meta-llama/llama-3.1-8b-instruct:free',
-            balanced: 'google/gemini-2.0-flash-exp:free',
-            powerful: 'anthropic/claude-opus-4-6',
-        },
         endpoint: 'https://openrouter.ai/api/v1/chat/completions',
         icon: '🌐',
     },
     gemini: {
         name: 'Google Gemini API',
         envKey: 'GEMINI_API_KEY',
-        models: {
-            fast: 'gemini-2.0-flash',
-            balanced: 'gemini-2.0-flash',
-            powerful: 'gemini-2.5-pro',
-        },
         endpoint: 'https://generativelanguage.googleapis.com/v1beta/models',
         icon: '🔮',
     },
@@ -71,43 +46,18 @@ export function getAvailableApiProviders() {
         .map(([id, config]) => ({ id, ...config }));
 }
 
-/**
- * Get best available provider in priority order:
- * 1. User's preferred provider (env SOUPZ_API_PROVIDER)
- * 2. Anthropic (Claude) if key set
- * 3. OpenAI if key set
- * 4. Groq if key set (fastest)
- * 5. OpenRouter if key set
- * 6. Gemini API if key set
- */
-export function getBestApiProvider(tier = 'balanced') {
-    const preferred = process.env.SOUPZ_API_PROVIDER;
-    if (preferred && SUPPORTED_API_PROVIDERS[preferred] && process.env[SUPPORTED_API_PROVIDERS[preferred].envKey]) {
-        return { id: preferred, ...SUPPORTED_API_PROVIDERS[preferred], model: SUPPORTED_API_PROVIDERS[preferred].models[tier] };
-    }
-
-    const priority = ['anthropic', 'openai', 'groq', 'openrouter', 'gemini'];
-    for (const id of priority) {
-        const config = SUPPORTED_API_PROVIDERS[id];
-        if (process.env[config.envKey]) {
-            return { id, ...config, model: config.models[tier] };
-        }
-    }
-    return null;
+// API endpoints require an explicit model. Never guess a model or send it
+// to another provider just because a different API key is present.
+export function getBestApiProvider(id = process.env.SOUPZ_API_PROVIDER, model = process.env.SOUPZ_API_MODEL) {
+    const config = SUPPORTED_API_PROVIDERS[id];
+    if (!config || !process.env[config.envKey] || !model?.trim()) return null;
+    return { id, ...config, model: model.trim() };
 }
 
-/**
- * Run a prompt through an API-based provider
- * Returns a readable stream of text chunks
- */
 export async function runWithApiProvider(prompt, systemPrompt = '', options = {}) {
-    const tier = options.tier || 'balanced';
-    const provider = options.provider ?
-        { id: options.provider, ...SUPPORTED_API_PROVIDERS[options.provider], model: SUPPORTED_API_PROVIDERS[options.provider]?.models[tier] } :
-        getBestApiProvider(tier);
-
+    const provider = getBestApiProvider(options.provider, options.model);
     if (!provider) {
-        throw new Error('No API provider configured. Set ANTHROPIC_API_KEY, OPENAI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY in your .env');
+        throw new Error('Set SOUPZ_API_PROVIDER, SOUPZ_API_MODEL and the matching API key.');
     }
 
     const apiKey = process.env[provider.envKey];
@@ -159,7 +109,7 @@ async function runOpenAICompatible(prompt, systemPrompt, model, apiKey, endpoint
     if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
     messages.push({ role: 'user', content: prompt });
 
-    const body = { model, messages, stream: true, max_tokens: options.maxTokens || 4096 };
+    const body = { model, messages, stream: true, [endpoint === SUPPORTED_API_PROVIDERS.openai.endpoint ? 'max_completion_tokens' : 'max_tokens']: options.maxTokens || 4096 };
 
     const res = await fetch(endpoint, {
         method: 'POST',
@@ -238,7 +188,7 @@ async function* streamSSE(res, extractText) {
  * Used for routing decisions, quick classifications
  */
 export async function callApiProvider(prompt, systemPrompt = '', options = {}) {
-    const gen = await runWithApiProvider(prompt, systemPrompt, { ...options, tier: options.tier || 'fast' });
+    const gen = await runWithApiProvider(prompt, systemPrompt, options);
     let result = '';
     for await (const chunk of gen) {
         result += chunk;

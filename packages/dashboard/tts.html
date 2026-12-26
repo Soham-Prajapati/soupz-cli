@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<script>
+  // The sandbox has no storage or access to the dashboard. Only return PCM over the private port.
+  window.addEventListener('message', async ({ ports: [port], source }) => {
+    if (source !== parent || !port) return;
+    try {
+      const { KokoroTTS } = await import('https://esm.sh/kokoro-js@1.2.1?bundle');
+      const model = await KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-ONNX', {
+        dtype: 'q8',
+        progress_callback: ({ progress }) => port.postMessage({ progress }),
+      });
+      port.onmessage = async ({ data: { text, voice }, ports: [reply] }) => {
+        try {
+          const { audio, sampling_rate } = await model.generate(text, { voice });
+          reply.postMessage({ audio, sampling_rate });
+        } catch { reply.postMessage({ error: true }); }
+      };
+      port.postMessage({ ready: true });
+    } catch { port.postMessage({ error: true }); }
+  }, { once: true });
+</script>

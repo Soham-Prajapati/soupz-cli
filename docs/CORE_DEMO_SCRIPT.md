@@ -4,18 +4,17 @@
 
 ## 0: Setup (off-camera)
 1. **Ensure all agents are un-authenticated** (if testing setup flow) or **all ready** (if testing execution).
-2. Run `npx soupz-cli` on laptop. **Deterministic check:** Verify "Pairing code: [9-char]" is visible.
+2. Run `npx soupz-cli --cloud` on the laptop. Verify that a QR and nine-character code appear.
 3. Start a Vite dev server (e.g., `npm run dev`) inside the repo.
-4. Open the dashboard (`soupz.vercel.app/connect`) and keep the input field empty.
+4. Open the printed localhost address on the laptop. Keep the QR out of the recording.
 
 ---
 
 ## 1: Hook & Connect (0:00–1:00)
 - **Action:** Point at the laptop terminal. “This is my local AI setup—Gemini, Copilot, and Claude are all here, but I want to use them from my phone.”
 - **Action:** Scan the QR code or type the 9-char code on the phone.
-- **Narration:** “With one command, I have a remote cockpit. No open ports, just local execution.”
-- **Fallback:** If QR scan fails, type manually. If connection fails, check `SOUPZ_ENABLE_FREE_TUNNELS=1` and retry.
-- **Clarification:** Cloudflare quick tunnels used by Soupz do not require paid plans or account signup for basic use.
+- **Narration:** “With one command, I have a remote cockpit. My phone connects through a tunnel.”
+- **Fallback:** If QR scan fails, type manually. Check that the tunnel is running and use the latest code.
 - **Alternative path:** If you do not want Cloudflare, use ngrok or Tailscale Funnel and set `SOUPZ_TUNNEL_URL` to that public daemon URL.
 
 ---

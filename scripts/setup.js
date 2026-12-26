@@ -66,6 +66,7 @@ function ensureEnvFile() {
 }
 
 function main() {
+  if (process.env.VITEST) throw new Error('Package installation is disabled during tests');
   const pm = detectPackageManager();
   console.log(`Using package manager: ${pm}`);
 

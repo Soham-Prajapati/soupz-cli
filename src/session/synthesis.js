@@ -1,10 +1,9 @@
 import chalk from 'chalk';
-import { spawn } from 'child_process';
 
 /**
  * Synthesize results from multiple parallel agents into a single response.
  */
-export async function synthesizeResults(context, prompt, plan, results, availableAgents, fastModel) {
+export async function synthesizeResults(context, prompt, plan, results, availableAgents) {
     const successfulResults = results.filter(r => r.code === 0);
     const failedResults = results.filter(r => r.code !== 0);
 
@@ -45,32 +44,9 @@ WORKER RESULTS:
         return null;
     }
 
-    const args = (copilotAgent.build_args || []).map(a => a === '{prompt}' ? synthesisPrompt : a);
-    if (!args.includes('--model')) args.push('--model', fastModel);
-
     console.log(chalk.dim(`  Synthesis process starting with ${copilotAgent.id}…\n`));
-
-    let synthesis = '';
     try {
-        await new Promise((resolve, reject) => {
-            const proc = spawn(copilotAgent.binary, args, { cwd: context.cwd || process.cwd() });
-            proc.stdout.on('data', d => {
-                const chunk = d.toString();
-                synthesis += chunk;
-                process.stdout.write(chunk);
-            });
-            proc.stderr.on('data', d => {
-                synthesis += d.toString();
-                process.stderr.write(d.toString());
-            });
-            proc.on('close', (code) => {
-                console.log('');
-                if (code === 0) resolve(synthesis);
-                else reject(new Error(`Synthesis process exited with code ${code}`));
-            });
-            proc.on('error', reject);
-        });
-        return synthesis;
+        return await context.spawner.run(copilotAgent.id, synthesisPrompt, context.cwd);
     } catch (err) {
         console.log(chalk.red(`  ✖ Synthesis failed: ${err.message}`));
         return null;

@@ -93,19 +93,16 @@
 
     <section class="card">
       <h2>1) What You Run Now (Single Command)</h2>
-      <p class="ok">Recommended startup:</p>
-      <pre>pnpm run dev:web:pnpm</pre>
-      <p>Fallback:</p>
-      <pre>npm run dev:web</pre>
+      <p class="ok">Run in the project folder and open the printed address.</p>
+      <pre>npx soupz-cli</pre>
+      <p>For phones use --lan on trusted Wi-Fi (unencrypted) or --cloud from anywhere.</p>
       <div class="grid">
         <div>
           <h3>What happens automatically</h3>
           <ul>
             <li>Remote server starts</li>
-            <li>Pairing code is generated</li>
-            <li>Pairing code is validated into token</li>
-            <li>Dashboard starts</li>
-            <li>Browser opens with token + remote URL prefilled</li>
+            <li>The laptop opens the local dashboard already signed in.</li>
+            <li>Phone users scan the terminal QR and pair once per session.</li>
           </ul>
         </div>
         <div>

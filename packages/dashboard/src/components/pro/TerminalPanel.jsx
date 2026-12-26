@@ -10,6 +10,7 @@ import { useThemeVars } from '../../hooks/useThemeVars';
 import { getDaemonWsUrl } from '../../lib/daemon';
 
 export default function TerminalPanel({ daemon, onClose, maximized, onMaximize, variant = 'default' }) {
+  const [error, setError] = useState(null);
   const [connected, setConnected] = useState(false);
   const [terminalId, setTerminalId] = useState(null);
   const [terminalTabs, setTerminalTabs] = useState([]);
@@ -113,10 +114,11 @@ export default function TerminalPanel({ daemon, onClose, maximized, onMaximize, 
   // Connect to daemon WS
   useEffect(() => {
     const targetWsUrl = daemonWsUrl;
-    if (!targetWsUrl) return;
+    setError(null);
+    if (!targetWsUrl) return setError('Unable to resolve daemon WebSocket URL');
     const token = localStorage.getItem('soupz_daemon_token');
     const isLocal = targetWsUrl.includes('localhost') || targetWsUrl.includes('127.0.0.1');
-    if (!token && !isLocal) return;
+    if (!token && !isLocal) return setError('Pair with the daemon to open a terminal.');
 
     const ws = new WebSocket(targetWsUrl);
     wsRef.current = ws;
@@ -137,7 +139,13 @@ export default function TerminalPanel({ daemon, onClose, maximized, onMaximize, 
           }));
         }
 
+        if (msg.type === 'error' || msg.type === 'auth_failed') {
+          setError(msg.message || 'Terminal startup failed');
+          return;
+        }
+
         if (msg.type === 'terminal_created') {
+          setError(null);
           setTerminalTabs(prev => Array.from(new Set([...prev, msg.terminalId])));
           setTerminalId(msg.terminalId);
           setActiveTab(msg.terminalId);
@@ -163,7 +171,7 @@ export default function TerminalPanel({ daemon, onClose, maximized, onMaximize, 
         }
 
         if (msg.type === 'exit') {
-          bufferRef.current.set(msg.terminalId, `${bufferRef.current.get(msg.terminalId) || ''}\r\n[Process exited]\r\n`);
+          bufferRef.current.delete(msg.terminalId);
           if (msg.terminalId === activeTabRef.current) {
             xtermRef.current?.write('\r\n\x1b[31m[Process exited]\x1b[0m\r\n');
           }
@@ -176,7 +184,9 @@ export default function TerminalPanel({ daemon, onClose, maximized, onMaximize, 
             const fallback = remaining[0] || null;
             if (fallback) {
               activateTab(fallback);
+              setConnected(true);
             } else {
+              setError('Terminal exited (code ' + msg.code + ')');
               setActiveTab(null);
               setTerminalId(null);
               xtermRef.current?.clear();
@@ -186,10 +196,13 @@ export default function TerminalPanel({ daemon, onClose, maximized, onMaximize, 
       } catch { /* ignore */ }
     };
 
-    ws.onerror = () => xtermRef.current?.write('\r\n\x1b[31m[WebSocket connection error]\x1b[0m\r\n');
-    ws.onclose = () => setConnected(false);
+    ws.onerror = () => setError(previous => previous || 'Terminal connection failed');
+    ws.onclose = () => {
+      setConnected(false);
+      setError(previous => previous || 'Terminal connection closed');
+    };
 
-    return () => ws.close();
+    return () => { ws.onclose = ws.onerror = ws.onmessage = null; ws.close(); };
   }, [activateTab, subscribeToTerminal, daemonWsUrl]);
 
   useEffect(() => {
@@ -346,7 +359,7 @@ export default function TerminalPanel({ daemon, onClose, maximized, onMaximize, 
         </div>
         <div className="flex-1" />
         <div className="flex items-center gap-1">
-          {connected ? (
+          {error ? null : connected ? (
             <span className="flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-mono text-success bg-success/10 mr-2">
               <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" /> zsh
             </span>
@@ -374,6 +387,7 @@ export default function TerminalPanel({ daemon, onClose, maximized, onMaximize, 
         </div>
       </div>
 
+      {error && <div role="alert" className="px-3 py-2 text-xs text-danger break-words">{error}</div>}
       {/* Terminal Viewport */}
       <div 
         ref={terminalRef} 

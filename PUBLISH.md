@@ -1,6 +1,6 @@
 # 🚀 Publishing & Hosting Guide
 
-This guide explains how to publish the `soupz-cli` package and host the IDE on Vercel.
+This guide explains how to publish the `soupz-cli` package and host the landing page and docs on Vercel.
 
 ## 1. NPM Publishing (The CLI)
 
@@ -24,9 +24,9 @@ The CLI allows users to run `npx soupz-cli` to start the local daemon.
 
 ---
 
-## 2. Vercel Hosting (The Web IDE)
+## 2. Vercel hosting
 
-The web dashboard is a React app that needs to be hosted online.
+The CLI serves the dashboard. The root prepack hook runs `npm run build:dashboard` to bundle it before publication.
 
 ### Prerequisites
 - [Vercel CLI](https://vercel.com/cli) installed or a Vercel account linked to GitHub.
@@ -34,19 +34,15 @@ The web dashboard is a React app that needs to be hosted online.
 ### Setup (Manual UI)
 1. Go to [Vercel Dashboard](https://vercel.com/dashboard).
 2. Click **Add New** > **Project**.
-3. Import the [`soupz/cli`](https://github.com/soupz/cli) repository.
+3. Import the [`Soham-Prajapati/soupz-cli`](https://github.com/Soham-Prajapati/soupz-cli) repository.
 4. **Root Directory:** Select `packages/dashboard`.
 5. **Framework Preset:** Vite.
-6. **Environment Variables (CRITICAL):**
-   Add these two variables so your live site can talk to Supabase:
-   - `VITE_SUPABASE_URL` = `https://your-project.supabase.co`
-   - `VITE_SUPABASE_ANON_KEY` = `your-anon-public-key`
+6. No Supabase configuration is required for the public site.
 7. Click **Deploy**.
 
 ---
 
 ## 3. Post-Publish Checklist
 - [ ] Run `npx soupz-cli` on your local machine to verify the daemon starts.
-- [ ] Open the Vercel URL and verify you can log in with Google/GitHub.
-- [ ] Check the "Admin Command Center" (Shield icon in top right) if logged in as Soham/Shubh.
+- [ ] Verify the Vercel site explains how to start the CLI and the printed localhost address opens the dashboard.
 - [ ] Verify the file explorer auto-loads your local files.

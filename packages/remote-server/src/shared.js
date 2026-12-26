@@ -1,30 +1,30 @@
+import { getAgentRuntimeReadiness, noReadyMessage, priority, resolveAgentBinary, tools } from '../../../src/agents/runtime.js';
+import { selectAgent } from '../../../src/agents/routing.js';
+export { explainAgentSelection, selectAgent } from '../../../src/agents/routing.js';
+export { getAgentRuntimeReadiness, resolveAgentBinary };
+
 // shared.js — shared state, infrastructure, and cross-cutting utilities
 // All modules import from here. This file does NOT import from any module file.
 
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { createServer } from 'http';
-import { createRequire } from 'module';
+import { loadTerminal } from './terminal-runtime.js';
 import { fileURLToPath } from 'url';
 import { dirname, join, resolve, relative } from 'path';
 import { createClient } from '@supabase/supabase-js';
 import os from 'os';
 import { execSync, spawn } from 'child_process';
 
-// node-pty is optional — terminal feature won't work if not installed
-let pty = null;
-try {
-    const require = createRequire(import.meta.url);
-    pty = require('node-pty');
-} catch { /* terminal feature unavailable */ }
-export { pty };
+export const { pty, terminalError } = loadTerminal();
 
 // ─── Paths ───────────────────────────────────────────────────────────────────
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-export const REPO_ROOT = resolve(__dirname, '../../../');
-export const CLI_ENTRY = join(REPO_ROOT, 'bin/soupz.js');
+export const PACKAGE_ROOT = resolve(__dirname, '../../../');
+export const REPO_ROOT = process.cwd();
+export const CLI_ENTRY = join(PACKAGE_ROOT, 'bin/soupz.js');
 
 // ─── Supabase ─────────────────────────────────────────────────────────────────
 
@@ -50,7 +50,6 @@ export const ALLOWED_ORIGINS = new Set([
     'https://soupz.vercel.app',
     'http://localhost:7534', 'http://127.0.0.1:7534',   // dashboard dev server
     'http://localhost:5173', 'http://127.0.0.1:5173',   // vite default
-    'http://localhost:7533', 'http://127.0.0.1:7533',   // daemon default port
     ...(process.env.SOUPZ_APP_URL ? [process.env.SOUPZ_APP_URL.replace(/\/+$/, '')] : []),
     ...(process.env.SOUPZ_ALLOWED_ORIGINS || '')
         .split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean),
@@ -58,8 +57,11 @@ export const ALLOWED_ORIGINS = new Set([
 
 export function isAllowedOrigin(origin, allowTunnels = true) {
     if (!origin) return true;                       // non-browser caller
-    if (ALLOWED_ORIGINS.has(origin.replace(/\/+$/, ''))) return true;
+    if (ALLOWED_ORIGINS.has(origin)) return true;
+    if (['localhost', '127.0.0.1', '[::1]'].some(host =>
+        origin === new URL(`http://${host}:${ctx.activePort}`).origin)) return true;
     if (!allowTunnels) return false;
+    if (ctx.lanOrigins.has(origin)) return true;
     return [...getTunnelBaseUrls(), ctx.webTunnelUrl, ctx.webappBaseUrl].some(target => {
         if (!target) return false;
         try {
@@ -70,10 +72,10 @@ export function isAllowedOrigin(origin, allowTunnels = true) {
 }
 
 // Apply middleware BEFORE any module registers routes
-app.use(express.json());
 app.use((req, res, next) => {
     const origin = req.headers.origin;
     res.header('Vary', 'Origin');
+    res.header('Cache-Control', 'no-store');
     if (origin) {
         if (!isAllowedOrigin(origin)) {
             return res.status(403).json({ error: 'Origin not allowed' });
@@ -85,6 +87,8 @@ app.use((req, res, next) => {
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
 });
+
+app.use(express.json());
 
 export const server = createServer(app);
 export const tunnelServer = createServer(app);
@@ -107,7 +111,8 @@ export const ctx = {
     // Set by startRemoteServer; read by pairing + health
     activePort: DEFAULT_PORT,
     silentMode: false,
-    webappBaseUrl: process.env.SOUPZ_APP_URL || 'https://soupz.vercel.app',
+    webappBaseUrl: process.env.SOUPZ_APP_URL || null,
+    lanOrigins: new Set(),
     webTunnelUrl: null,
     // Managed by pairing.js
     currentPairingCode: null,
@@ -222,9 +227,6 @@ export const DEEP_NESTED_SUBAGENTS_PER_PARENT = Math.max(1, Number.parseInt(proc
 export const DEEP_NESTED_TIMEOUT_MS = Math.max(5000, Number.parseInt(process.env.SOUPZ_DEEP_NESTED_TIMEOUT_MS || '45000', 10) || 45000);
 export const DEEP_NESTED_SYNTH_TIMEOUT_MS = Math.max(10000, Number.parseInt(process.env.SOUPZ_DEEP_NESTED_SYNTH_TIMEOUT_MS || '60000', 10) || 60000);
 export const ORDER_EVENT_RING_MAX = Math.max(500, Number.parseInt(process.env.SOUPZ_ORDER_EVENT_RING_MAX || '2000', 10) || 2000);
-export const AGENT_RUNTIME_PROBE_ENABLED = process.env.SOUPZ_AGENT_RUNTIME_PROBE !== 'false';
-export const AGENT_RUNTIME_PROBE_TTL_MS = Math.max(30000, Number.parseInt(process.env.SOUPZ_AGENT_RUNTIME_PROBE_TTL_MS || '180000', 10) || 180000);
-export const agentRuntimeProbeCache = new Map();
 export const ORDER_LANE_RING_MAX = Math.max(4000, Number.parseInt(process.env.SOUPZ_ORDER_LANE_RING_MAX || '20000', 10) || 20000);
 export const OUTPUT_DELTA_EVENT_MIN_MS = Math.max(0, Number.parseInt(process.env.SOUPZ_OUTPUT_DELTA_EVENT_MIN_MS || '250', 10) || 250);
 export const ORDER_STREAM_CHUNK_MAX = Math.max(512, Number.parseInt(process.env.SOUPZ_STREAM_CHUNK_MAX || '4096', 10) || 4096);
@@ -232,13 +234,7 @@ export const ORDER_STREAM_CHUNK_MAX = Math.max(512, Number.parseInt(process.env.
 // ─── Agent constants ──────────────────────────────────────────────────────────
 
 // Agent binary map for checking availability at order time
-export const AGENT_BINARY_MAP = {
-    'gemini': 'gemini',
-    'codex': 'gh',
-    'claude-code': 'claude',
-    'copilot': 'gh',
-    'kiro': 'kiro-cli',
-};
+export const AGENT_BINARY_MAP = Object.fromEntries(priority.map(id => [id, tools[id].binary]));
 const MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$/;
 
 export function normalizeModelId(value) {
@@ -269,23 +265,6 @@ export function getSelectedModelForAgent(order, agentId) {
     if (order.agent === agentId || order.runAgent === agentId) return directModel;
     return null;
 }
-export const AGENT_BINARY_CANDIDATES = {
-    gemini: ['gemini'],
-    codex: ['codex', 'codex-cli', 'openai-codex', 'gh'],
-    'claude-code': ['claude'],
-    copilot: ['copilot', 'gh'],
-    kiro: ['kiro-cli', 'kiro'],
-};
-const CODEX_MODEL_HINTS = String(
-    process.env.SOUPZ_CODEX_MODEL_HINTS ||
-    'gpt-5.3-codex,gpt-5.1-codex,gpt-5.1-codex-mini,codex'
-)
-    .split(',')
-    .map((value) => String(value || '').trim().toLowerCase())
-    .filter(Boolean);
-const CODEX_RUNTIME_CACHE = { at: 0, status: null };
-
-export const AUTO_ENABLE_KIRO = process.env.SOUPZ_ENABLE_KIRO_AUTO === 'true';
 export const DEFAULT_DEEP_WORKERS = Math.max(1, Number.parseInt(process.env.SOUPZ_DEEP_WORKER_COUNT || '4', 10) || 4);
 export const DEFAULT_SPECIALIST_SEQUENCE = ['architect', 'researcher', 'strategist', 'pm', 'developer', 'designer', 'qa', 'devops', 'analyst', 'evaluator', 'finance', 'security'];
 export const AGENT_SPECIALIST_ALLOWLIST = {
@@ -303,56 +282,9 @@ export const DEFAULT_SPECIALIST_BY_AGENT = {
     'kiro': 'devops',
 };
 
-// Ordered fallback chain — try free agents first
-export const AGENT_FALLBACK_CHAIN = ['gemini', 'codex', 'copilot', 'claude-code'];
 const AGENT_RATE_LIMIT_COOLDOWN_MS = 5 * 60 * 1000;
 const agentRateLimitCooldowns = new Map(); // agentId -> { until, reason, at }
 
-const AGENT_DETECT_PATH = (() => {
-    const existing = String(process.env.PATH || '')
-        .split(':')
-        .map((entry) => entry.trim())
-        .filter(Boolean);
-
-    const extras = [
-        '/opt/homebrew/bin',
-        '/usr/local/bin',
-        '/usr/bin',
-        '/bin',
-        join(os.homedir(), 'Library/Application Support/Code/User/globalStorage/github.copilot-chat/copilotCli'),
-    ];
-
-    return Array.from(new Set([...existing, ...extras])).join(':');
-})();
-
-function shellEscape(value) {
-    return `'${String(value || '').replace(/'/g, `'\\''`)}'`;
-}
-
-function commandExists(commandName) {
-    if (!commandName) return false;
-    try {
-        execSync(`command -v ${shellEscape(commandName)} >/dev/null 2>&1`, {
-            timeout: 1200,
-            stdio: 'ignore',
-            env: {
-                ...process.env,
-                PATH: AGENT_DETECT_PATH,
-            },
-        });
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-export function resolveAgentBinary(agentId) {
-    const candidates = AGENT_BINARY_CANDIDATES[agentId] || [AGENT_BINARY_MAP[agentId]].filter(Boolean);
-    for (const candidate of candidates) {
-        if (commandExists(candidate)) return candidate;
-    }
-    return null;
-}
 export const MAX_DEEP_WORKERS = Math.max(
     DEFAULT_DEEP_WORKERS,
     Number.parseInt(process.env.SOUPZ_DEEP_WORKER_MAX || '64', 10) || 64,
@@ -409,7 +341,7 @@ export function getActiveOrderCount() {
 }
 
 export function processOrderQueue() {
-    if (pendingOrderQueue.length > 0 && getActiveOrderCount() < MAX_CONCURRENT_ORDERS) {
+    while (pendingOrderQueue.length > 0 && getActiveOrderCount() < MAX_CONCURRENT_ORDERS) {
         const nextId = pendingOrderQueue.shift();
         const nextOrder = orders.get(nextId);
         if (nextOrder && nextOrder.status === 'queued') {
@@ -599,6 +531,11 @@ export function cancelOrderChildren(order, runtime, reason = 'cancel_requested')
         }
         try {
             childMeta.child?.kill('SIGTERM');
+            setTimeout(() => {
+                if (!childMeta.finished && childMeta.child?.exitCode == null && childMeta.child?.signalCode == null) {
+                    childMeta.child?.kill('SIGKILL');
+                }
+            }, 1500).unref();
             killed += 1;
         } catch {
             // Ignore kill failures and continue.
@@ -774,6 +711,9 @@ export function toOrderSummary(order) {
         prompt: order.prompt,
         agent: order.agent,
         runAgent: order.runAgent,
+        error: order.status === 'failed' ? order.stderr?.trim().slice(-4000) || 'Agent failed' : undefined,
+        waiting: !!order.waiting && order.status === 'running',
+        fallback: order.fallback,
         modelPolicy: order.modelPolicy,
         status: order.status,
         createdAt: order.createdAt,
@@ -892,44 +832,8 @@ export function normalizeAllowedAgents(input) {
     return Array.from(new Set(normalized));
 }
 
-export function resolveRunAgent(requestedAgent, allowedAgents = null) {
-    const allowedSet = Array.isArray(allowedAgents) && allowedAgents.length > 0
-        ? new Set(allowedAgents)
-        : null;
-    const isAllowed = (agentId) => !allowedSet || allowedSet.has(agentId);
-
-    // If requested agent is installed, use it
-    if (requestedAgent !== 'auto' && isAllowed(requestedAgent) && isAgentInstalled(requestedAgent) && !isAgentCoolingDown(requestedAgent)) {
-        const requestedState = getAgentRuntimeReadiness(requestedAgent);
-        if (requestedState.ready) {
-            return { agent: requestedAgent, fallback: false };
-        }
-    }
-    // Otherwise, walk the fallback chain
-    for (const candidate of AGENT_FALLBACK_CHAIN) {
-        if (!isAllowed(candidate) || !isAgentInstalled(candidate) || isAgentCoolingDown(candidate)) continue;
-        const state = getAgentRuntimeReadiness(candidate);
-        if (state.ready) {
-            return { agent: candidate, fallback: requestedAgent !== 'auto', originalRequest: requestedAgent };
-        }
-    }
-    // Last resort — try the configured web agent
-    const envAgent = (process.env.SOUPZ_WEB_AGENT || 'gemini').trim();
-    if (isAllowed(envAgent) && getAgentRuntimeReadiness(envAgent).ready) {
-        return { agent: envAgent, fallback: true, originalRequest: requestedAgent };
-    }
-
-    if (allowedSet && allowedSet.size > 0) {
-        return { agent: Array.from(allowedSet)[0], fallback: true, originalRequest: requestedAgent, disallowedFallback: true };
-    }
-
-    return { agent: envAgent, fallback: true, originalRequest: requestedAgent };
-}
-
 export function getInstalledAgentsInPriorityOrder() {
-    // Keep stronger coding-capable agents ahead of local tiny models for mixed-worker deep runs.
-    const ordered = ['gemini', 'codex', 'copilot', 'claude-code', 'kiro'];
-    return ordered.filter((id) => isAgentInstalled(id));
+    return priority.filter(isAgentInstalled);
 }
 
 export function canAgentHandleSpecialist(agentId, specialist) {
@@ -966,59 +870,6 @@ export function assignSpecialistsToWorkers(workers = [], candidateSpecialists = 
     }
 
     return assigned;
-}
-
-export function getProbeCacheKey(agentId, cwd = REPO_ROOT) {
-    return `${agentId}::${resolve(cwd || REPO_ROOT)}`;
-}
-
-export function getCachedAgentProbe(agentId, cwd = REPO_ROOT) {
-    const key = getProbeCacheKey(agentId, cwd);
-    const cached = agentRuntimeProbeCache.get(key);
-    if (!cached) return null;
-    if ((Date.now() - cached.at) > AGENT_RUNTIME_PROBE_TTL_MS) {
-        agentRuntimeProbeCache.delete(key);
-        return null;
-    }
-    return cached.value;
-}
-
-export function setCachedAgentProbe(agentId, cwd, value) {
-    const key = getProbeCacheKey(agentId, cwd);
-    agentRuntimeProbeCache.set(key, { at: Date.now(), value });
-}
-
-export function probeAgentAsk(agentId, cwd = REPO_ROOT) {
-    if (!AGENT_RUNTIME_PROBE_ENABLED) return { ok: true, reason: 'probe_disabled' };
-
-    const cached = getCachedAgentProbe(agentId, cwd);
-    if (cached) return cached;
-
-    const probePrompt = 'Reply with exactly: ok';
-    try {
-        const output = execSync(`${process.execPath} "${CLI_ENTRY}" ask ${agentId} "${probePrompt}"`, {
-            cwd,
-            timeout: 12000,
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'ignore'],
-        });
-        const out = String(output || '').toLowerCase();
-        const result = out.includes('ok')
-            ? { ok: true, reason: 'probe_ok' }
-            : { ok: false, reason: 'probe_unexpected_output' };
-        setCachedAgentProbe(agentId, cwd, result);
-        return result;
-    } catch (err) {
-        const msg = String(err?.stderr || err?.message || '').toLowerCase();
-        let reason = 'probe_failed';
-        if (msg.includes('not logged') || msg.includes('login')) reason = 'probe_not_logged_in';
-        else if (msg.includes('subscription') || msg.includes('plan') || msg.includes('quota')) reason = 'probe_subscription_or_quota';
-        else if (msg.includes('permission') || msg.includes('forbidden')) reason = 'probe_not_authorized';
-
-        const result = { ok: false, reason };
-        setCachedAgentProbe(agentId, cwd, result);
-        return result;
-    }
 }
 
 export function inferExecutionRole(agentId, prompt = '') {
@@ -1154,118 +1005,6 @@ export function nestedFocusSummary(specialist) {
     return map[specialist] || 'validate and improve this worker lane with concrete, actionable findings';
 }
 
-export function getCodexModelCapabilityStatus() {
-    const now = Date.now();
-    if (CODEX_RUNTIME_CACHE.status && (now - CODEX_RUNTIME_CACHE.at) < 30000) {
-        return CODEX_RUNTIME_CACHE.status;
-    }
-
-    try {
-        const raw = execSync('gh copilot models 2>/dev/null', {
-            timeout: 2500,
-            encoding: 'utf8',
-        }).trim().toLowerCase();
-
-        if (!raw) {
-            const state = { ready: true, reason: 'codex_models_probe_empty' };
-            CODEX_RUNTIME_CACHE.at = now;
-            CODEX_RUNTIME_CACHE.status = state;
-            return state;
-        }
-
-        const hasCodexModel = CODEX_MODEL_HINTS.some((token) => raw.includes(token));
-        const state = hasCodexModel
-            ? { ready: true, reason: 'codex_models_available' }
-            : { ready: false, reason: 'codex_model_unavailable', requiredHints: CODEX_MODEL_HINTS.slice(0, 6) };
-
-        CODEX_RUNTIME_CACHE.at = now;
-        CODEX_RUNTIME_CACHE.status = state;
-        return state;
-    } catch {
-        const state = { ready: true, reason: 'codex_models_probe_unavailable' };
-        CODEX_RUNTIME_CACHE.at = now;
-        CODEX_RUNTIME_CACHE.status = state;
-        return state;
-    }
-}
-
-export function getAgentRuntimeReadiness(agentId, cwd = REPO_ROOT) {
-    const resolvedBinary = resolveAgentBinary(agentId);
-    if (!resolvedBinary) {
-        return { ready: false, reason: 'not_installed' };
-    }
-
-    if (agentId === 'claude-code') {
-        try {
-            const out = execSync('claude auth status', { timeout: 2000, encoding: 'utf8' }).trim();
-            const parsed = JSON.parse(out || '{}');
-            if (parsed && parsed.loggedIn === false) {
-                return { ready: false, reason: 'not_logged_in' };
-            }
-        } catch {
-            return { ready: false, reason: 'auth_status_unavailable' };
-        }
-
-        const probe = probeAgentAsk(agentId, cwd);
-        if (!probe.ok) {
-            return { ready: false, reason: probe.reason };
-        }
-    }
-
-    if (agentId === 'copilot' || agentId === 'codex') {
-        // New standalone CLIs are considered runtime-ready once installed.
-        // Keep gh-copilot checks only for gh-backed flows.
-        if (resolvedBinary !== 'gh') {
-            return { ready: true, reason: 'ready', binary: resolvedBinary };
-        }
-
-        try {
-            execSync('gh auth status', {
-                timeout: 2000,
-                stdio: 'pipe',
-                env: {
-                    ...process.env,
-                    PATH: AGENT_DETECT_PATH,
-                },
-            });
-        } catch {
-            return { ready: false, reason: 'gh_not_logged_in' };
-        }
-
-        try {
-            const exts = execSync('gh extension list 2>/dev/null', {
-                timeout: 2000,
-                encoding: 'utf8',
-                env: {
-                    ...process.env,
-                    PATH: AGENT_DETECT_PATH,
-                },
-            }).toString();
-            if (!exts.includes('copilot')) {
-                return { ready: false, reason: 'copilot_extension_missing' };
-            }
-        } catch {
-            return { ready: false, reason: 'copilot_extension_missing' };
-        }
-
-        if (agentId === 'codex') {
-            const codexState = getCodexModelCapabilityStatus();
-            if (!codexState.ready) {
-                return codexState;
-            }
-            if (codexState.reason && codexState.reason !== 'ready') {
-                return codexState;
-            }
-        }
-    }
-
-    if (agentId === 'kiro' && !AUTO_ENABLE_KIRO) {
-        return { ready: false, reason: 'disabled_by_default' };
-    }
-
-    return { ready: true, reason: 'ready' };
-}
-
 export function getReadyAgentsInPriorityOrder(cwd = REPO_ROOT, allowedAgents = null) {
     const allowedSet = Array.isArray(allowedAgents) && allowedAgents.length > 0
         ? new Set(allowedAgents)
@@ -1294,46 +1033,11 @@ export function getReadyAgentsInPriorityOrder(cwd = REPO_ROOT, allowedAgents = n
 export async function resolveAutoRunAgent(prompt, cwd = REPO_ROOT, allowedAgents = null) {
     const { installed, ready, skipped } = getReadyAgentsInPriorityOrder(cwd, allowedAgents);
 
-    if (installed.length === 0) {
-        const fallback = resolveRunAgent('auto');
-        return { agent: fallback.agent, method: 'fallback-chain', available: [] };
+    if (!ready.length) {
+        return { agent: null, method: 'no-ready-agent', error: noReadyMessage(allowedAgents || priority), available: installed, ready, skipped };
     }
-
-    if (ready.length === 0) {
-        return { agent: installed[0], method: 'installed-not-ready-fallback', available: installed, ready: [], skipped };
-    }
-
-    try {
-        const explained = await selectAgent(prompt, ready, { withJustification: true });
-        const picked = explained?.agent;
-        if (picked && ready.includes(picked)) {
-            return {
-                agent: picked,
-                method: explained?.method || 'reasoning-scorecard',
-                available: installed,
-                ready,
-                skipped,
-                justification: explained?.justification || null,
-                confidence: explained?.confidence ?? null,
-            };
-        }
-    } catch {
-        // Fall through to deterministic fallback.
-    }
-
-    return {
-        agent: ready[0],
-        method: 'priority-fallback',
-        available: installed,
-        ready,
-        skipped,
-        justification: {
-            selected: ready[0],
-            reason: 'Classifier unavailable; selected first runtime-ready agent by stable priority order.',
-            candidates: ready.map((agentId, idx) => ({ agent: agentId, score: Math.max(0, 100 - (idx * 10)) })),
-            signals: [],
-        },
-    };
+    const result = await selectAgent(prompt, ready, { withJustification: true });
+    return { ...result, available: installed, ready, skipped };
 }
 
 export function selectParallelWorkers(primaryAgent, maxWorkers = DEFAULT_DEEP_WORKERS, cwd = REPO_ROOT, deepPolicy = {}, allowedAgents = null) {
@@ -1754,124 +1458,4 @@ export function getSystemHealth() {
         ],
         activeConnections: wss ? wss.clients.size : 0,
     };
-}
-
-// ─── Agent classifier (deterministic + explainable) ─────────────────────────
-
-const ROUTING_SIGNALS = {
-    code: ['code', 'function', 'bug', 'fix', 'debug', 'implement', 'typescript', 'javascript', 'python', 'module', 'feature'],
-    architecture: ['architecture', 'system design', 'tradeoff', 'boundary', 'scalable', 'design pattern', 'refactor'],
-    research: ['research', 'analyze', 'benchmark', 'compare', 'insight', 'study', 'market', 'summarize'],
-    github: ['github', 'pull request', 'pr', 'issue', 'workflow', 'action', 'merge', 'branch', 'commit'],
-    devops: ['devops', 'infra', 'deploy', 'docker', 'kubernetes', 'k8s', 'terraform', 'pipeline', 'ci', 'cd', 'aws', 'gcp', 'azure'],
-    privacy: ['local', 'offline', 'privacy', 'on-device', 'airgapped', 'no cloud'],
-    product: ['ux', 'ui', 'design', 'user journey', 'persona', 'prototype', 'content', 'copy'],
-    security: ['security', 'auth', 'authorization', 'threat', 'vulnerability', 'compliance', 'privacy policy'],
-};
-
-const AGENT_SIGNAL_WEIGHTS = {
-    codex:       { code: 1.35, architecture: 1.2, research: 0.8, github: 1.0, devops: 0.85, privacy: 0.5, product: 0.7, security: 1.0 },
-    gemini:      { code: 0.95, architecture: 1.0, research: 1.4, github: 0.75, devops: 0.8, privacy: 0.55, product: 1.15, security: 0.95 },
-    copilot:     { code: 1.1, architecture: 0.95, research: 0.75, github: 1.4, devops: 1.0, privacy: 0.45, product: 0.7, security: 0.85 },
-    'claude-code': { code: 1.25, architecture: 1.35, research: 0.95, github: 0.85, devops: 0.95, privacy: 0.5, product: 1.0, security: 1.35 },
-    kiro:        { code: 0.85, architecture: 1.0, research: 0.75, github: 0.65, devops: 1.45, privacy: 0.5, product: 0.6, security: 0.9 },
-};
-
-function normalizeText(text = '') {
-    return String(text || '').toLowerCase();
-}
-
-function scorePromptSignals(prompt = '') {
-    const lower = normalizeText(prompt);
-    const signals = [];
-    for (const [signal, keywords] of Object.entries(ROUTING_SIGNALS)) {
-        const matched = keywords.filter((kw) => lower.includes(kw));
-        if (matched.length > 0) {
-            signals.push({ signal, hits: matched.length, keywords: matched.slice(0, 6) });
-        }
-    }
-    return signals;
-}
-
-function buildAgentScorecard(prompt = '', availableAgents = []) {
-    const signalScores = scorePromptSignals(prompt);
-    const signalMap = new Map(signalScores.map((item) => [item.signal, item.hits]));
-    const lowerPrompt = normalizeText(prompt);
-    const isComplexPrompt = /\b(complex|end-to-end|full stack|production|architecture|orchestration|multi-service|distributed)\b/.test(lowerPrompt);
-    const isBasicAuditPrompt = /\b(test|qa|check|checklist|report|summary|track|monitor|log|lint output|error report)\b/.test(lowerPrompt);
-    const candidates = [];
-
-    for (const agent of availableAgents) {
-        const weights = AGENT_SIGNAL_WEIGHTS[agent] || {};
-        let score = 0;
-        const reasons = [];
-
-        for (const [signal, hits] of signalMap.entries()) {
-            const weight = Number(weights[signal] || 0.5);
-            const contribution = hits * weight;
-            score += contribution;
-            if (contribution > 0) {
-                reasons.push(`${signal} x${hits} @ ${weight.toFixed(2)}`);
-            }
-        }
-
-        const complexityBoost = isComplexPrompt ? 0.35 : 0;
-        if (complexityBoost > 0 && (agent === 'codex' || agent === 'claude-code' || agent === 'gemini')) {
-            score += complexityBoost;
-            reasons.push(`complexity bonus ${complexityBoost.toFixed(2)}`);
-        }
-
-        candidates.push({
-            agent,
-            score: Number(score.toFixed(3)),
-            reasons,
-        });
-    }
-
-    candidates.sort((a, b) => b.score - a.score);
-    return { signalScores, candidates };
-}
-
-export function explainAgentSelection(prompt = '', availableAgents = []) {
-    const agents = Array.isArray(availableAgents) ? availableAgents.filter(Boolean) : [];
-    if (agents.length === 0) {
-        return {
-            agent: 'gemini',
-            confidence: 0,
-            method: 'reasoning-scorecard-v2',
-            justification: {
-                selected: 'gemini',
-                reason: 'No available agents supplied; using safe default.',
-                candidates: [],
-                signals: [],
-            },
-        };
-    }
-
-    const { signalScores, candidates } = buildAgentScorecard(prompt, agents);
-    const selected = candidates[0]?.agent || agents[0];
-    const top = candidates[0]?.score || 0;
-    const second = candidates[1]?.score || 0;
-    const margin = Math.max(0, top - second);
-    const confidence = Math.max(0.2, Math.min(0.98, 0.5 + (margin * 0.15)));
-
-    return {
-        agent: selected,
-        confidence: Number(confidence.toFixed(2)),
-        method: 'reasoning-scorecard-v2',
-        justification: {
-            selected,
-            reason: candidates.length > 1
-                ? `Selected ${selected} with highest score (${top.toFixed(2)}) over ${candidates[1].agent} (${second.toFixed(2)}).`
-                : `Selected ${selected} as the only available agent.`,
-            candidates: candidates.map((c) => ({ agent: c.agent, score: c.score, reasons: c.reasons.slice(0, 4) })),
-            signals: signalScores,
-        },
-    };
-}
-
-export async function selectAgent(prompt, availableAgents, options = {}) {
-    const explained = explainAgentSelection(prompt, availableAgents);
-    if (options?.withJustification) return explained;
-    return explained.agent;
 }

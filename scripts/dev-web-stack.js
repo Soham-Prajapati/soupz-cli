@@ -200,7 +200,7 @@ async function startFreeTunnels(webPort, tunnelPort) {
   ]);
 
   await updatePairingRuntimeConfig({
-    webappUrl: 'https://soupz.vercel.app', // Force to hosted site by default for better UX
+    webappUrl: process.env.SOUPZ_APP_URL || webTunnelUrl,
     tunnelUrls: [daemonTunnelUrl],
     webTunnelUrl,
   });
@@ -210,8 +210,8 @@ async function startFreeTunnels(webPort, tunnelPort) {
   log(`Daemon tunnel: ${daemonTunnelUrl}`);
   log(`Web tunnel:    ${webTunnelUrl} (Local dev)`);
   log('');
-  log('Phone testing URL (using Hosted Vercel App):');
-  log(`https://soupz.vercel.app/code`);
+  log('Phone testing URL:');
+  log(`${process.env.SOUPZ_APP_URL || webTunnelUrl}/code?remote=${encodeURIComponent(daemonTunnelUrl)}`);
   log('');
 
   return { daemonTunnelUrl, webTunnelUrl };
@@ -224,7 +224,7 @@ async function startTailscaleTunnelConfig() {
     return null;
   }
 
-  const webTunnelUrl = TAILSCALE_WEB_URL || 'https://soupz.vercel.app';
+  const webTunnelUrl = TAILSCALE_WEB_URL || TAILSCALE_DAEMON_URL;
   await updatePairingRuntimeConfig({
     webappUrl: webTunnelUrl,
     tunnelUrls: [TAILSCALE_DAEMON_URL],

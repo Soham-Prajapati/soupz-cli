@@ -2,14 +2,14 @@
 
 import { execSync } from 'child_process';
 import { readdir, readFile, writeFile, stat, mkdir, watch } from 'fs/promises';
-import { existsSync, readFileSync, statSync } from 'fs';
-import { join, resolve, relative, dirname, isAbsolute } from 'path';
+import { existsSync, readFileSync, realpathSync, statSync } from 'fs';
+import { join, resolve, relative, dirname, basename, isAbsolute } from 'path';
 import os from 'os';
 import {
     app,
     ctx,
     requireAuth,
-    pty,
+    pty, terminalError,
     REPO_ROOT,
     IGNORED_DIRS,
     MAX_FILE_SIZE,
@@ -33,13 +33,13 @@ import {
 // "inside" /, so a leaked session token meant read/write across the entire disk
 // rather than one project. Roots are now resolved against a set of allowed bases.
 //
-// Defaults: the user's home directory, the repo root, and the daemon's cwd.
+// Defaults: the user's home directory and the launch folder.
 // Widen it when you genuinely need to, with a colon-separated list:
 //     SOUPZ_ALLOWED_ROOTS=/Volumes/work:/opt/src
 const rootsDelimiter = process.platform === 'win32' ? ';' : ':';
 const ALLOWED_ROOT_BASES = (process.env.SOUPZ_ALLOWED_ROOTS
     ? process.env.SOUPZ_ALLOWED_ROOTS.split(rootsDelimiter)
-    : [os.homedir(), REPO_ROOT, process.cwd()]
+    : [os.homedir(), REPO_ROOT]
 ).filter(Boolean).map((p) => resolve(p));
 
 // `a.startsWith(b)` is not path containment — root /home/x/proj would admit
@@ -49,10 +49,28 @@ export function isInside(base, target) {
     return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
+function isInstalledPackage(path) {
+    return /(?:^|[\\/])node_modules[\\/]soupz-cli(?:[\\/]|$)/i.test(path);
+}
+
+function canonical(path) {
+    try { return realpathSync(path); } catch { return path; }
+}
+
+function allowedFile(root, file) {
+    const real = existsSync(file) ? canonical(file) : join(canonical(dirname(file)), basename(file));
+    return isInside(root, file) && isInside(canonical(root), real)
+        && !isInstalledPackage(file) && !isInstalledPackage(real);
+}
+
+const home = canonical(os.homedir());
+
 // Returns the resolved root, or null when it escapes every allowed base.
 export function resolveRoot(requested) {
     const rootPath = resolve(requested || REPO_ROOT || process.cwd());
-    return ALLOWED_ROOT_BASES.some((base) => isInside(base, rootPath)) ? rootPath : null;
+    const real = canonical(rootPath);
+    if (isInstalledPackage(rootPath) || isInstalledPackage(real)) return null;
+    return ALLOWED_ROOT_BASES.some(base => isInside(base, rootPath) && isInside(canonical(base), real)) ? rootPath : null;
 }
 
 // ─── File watcher ─────────────────────────────────────────────────────────────
@@ -61,7 +79,7 @@ let watcherDebounceTimer = null;
 let watcherPendingChanges = new Set();
 
 export async function startFileWatcher() {
-    if (ctx.fileWatcherTask) return;
+    if (ctx.fileWatcherTask || REPO_ROOT === home || isInstalledPackage(REPO_ROOT)) return;
     ctx.fileWatcherAbortController = new AbortController();
     const signal = ctx.fileWatcherAbortController.signal;
 
@@ -104,6 +122,9 @@ export function stopFileWatcher() {
 
 export async function buildFileTree(dirPath, rootPath, depth = 0) {
     if (depth > 6) return null;
+    if (depth === 0 && (canonical(dirPath) === home || isInstalledPackage(dirPath))) {
+        return { name: dirPath, path: '.', type: 'directory', children: [] };
+    }
     const entries = await readdir(dirPath, { withFileTypes: true });
 
     const childrenPromises = entries.map(async (entry) => {
@@ -150,19 +171,24 @@ app.get('/terminals', requireAuth, (req, res) => {
 
 // AUTHENTICATED: Create terminal
 app.post('/terminal', requireAuth, (req, res) => {
-    if (!pty) return res.status(503).json({ error: 'Terminal unavailable (node-pty not installed)' });
+    if (!pty) return res.status(503).json({ error: terminalError });
     if (terminals.size >= MAX_TERMINALS) {
         return res.status(429).json({ error: `Maximum ${MAX_TERMINALS} terminals allowed` });
     }
     const id = nextTerminalId();
     const shell = process.env.SHELL || (os.platform() === 'win32' ? 'powershell.exe' : 'bash');
-    const proc = pty.spawn(shell, [], {
-        name: 'xterm-256color',
-        cols: 80,
-        rows: 24,
-        cwd: process.cwd(),
-        env: process.env,
-    });
+    let proc;
+    try {
+        proc = pty.spawn(shell, [], {
+            name: 'xterm-256color',
+            cols: 80,
+            rows: 24,
+            cwd: REPO_ROOT,
+            env: process.env,
+        });
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
 
     const terminal = { id, proc, buffer: [], listeners: new Set(), createdAt: Date.now(), lastActivity: Date.now() };
 
@@ -278,7 +304,7 @@ app.get('/api/dev-server', requireAuth, async (req, res) => {
 app.get('/api/fs/roots', requireAuth, (req, res) => {
     res.json({
         homedir: os.homedir(),
-        cwd: process.cwd(),
+        cwd: REPO_ROOT,
         platform: os.platform()
     });
 });
@@ -286,6 +312,7 @@ app.get('/api/fs/roots', requireAuth, (req, res) => {
 // GET /api/fs/dirs?path=/home — list directories for folder picker (authenticated)
 app.get('/api/fs/dirs', requireAuth, async (req, res) => {
     const dirPath = resolve(req.query.path || os.homedir());
+    if (isInstalledPackage(canonical(dirPath))) return res.sendStatus(403);
     if (!existsSync(dirPath)) return res.status(404).json({ error: 'Path not found' });
     try {
         const entries = await readdir(dirPath, { withFileTypes: true });
@@ -313,8 +340,8 @@ app.get('/api/usage', requireAuth, (req, res) => {
         try {
             let cmd = '';
             if (agent === 'gemini') cmd = 'gemini --version';
-            else if (agent === 'codex') cmd = 'gh copilot --version';
-            else if (agent === 'copilot') cmd = 'gh copilot --version';
+            else if (agent === 'codex') cmd = 'codex --version';
+            else if (agent === 'copilot') cmd = 'copilot --version';
             else if (agent === 'claude') cmd = 'claude --version';
             else if (agent === 'kiro') cmd = 'kiro-cli --version';
 
@@ -347,9 +374,10 @@ app.get('/api/fs/tree', requireAuth, async (req, res) => {
             lastTreeLogTime = now;
         }
         const tree = await buildFileTree(rootPath, rootPath);
+        if (canonical(rootPath) === home) return res.json({ tree, changedFiles: [] });
         let changedFiles = [];
         try {
-            const out = execSync('git status --porcelain', { cwd: rootPath, timeout: 3000 }).toString();
+            const out = execSync('git status --porcelain', { cwd: rootPath, stdio: 'pipe', timeout: 3000 }).toString();
             changedFiles = out.split('\n').filter(Boolean);
         } catch { /* not a git repo */ }
         res.json({ tree, changedFiles });
@@ -364,11 +392,11 @@ app.get('/api/fs/file', requireAuth, async (req, res) => {
     const rootPath = resolveRoot(req.query.root);
     if (!rootPath) return res.status(403).json({ error: 'Root is outside the allowed paths' });
     const filePath = resolve(rootPath, req.query.path || '');
-    if (!isInside(rootPath, filePath)) return res.status(403).json({ error: 'Access denied' });
+    if (!allowedFile(rootPath, filePath)) return res.status(403).json({ error: 'Access denied' });
     try {
         const cached = getCachedFile(filePath);
         if (cached) {
-            return res.set('Cache-Control', 'max-age=5').json({ content: cached, path: req.query.path });
+            return res.set('Cache-Control', 'private, no-store').json({ content: cached, path: req.query.path });
         }
 
         const fileStatInfo = statSync(filePath);
@@ -395,7 +423,7 @@ app.post('/api/fs/file', requireAuth, async (req, res) => {
     const rootPath = resolveRoot(root);
     if (!rootPath) return res.status(403).json({ error: 'Root is outside the allowed paths' });
     const filePath = resolve(rootPath, relPath);
-    if (!isInside(rootPath, filePath)) return res.status(403).json({ error: 'Access denied' });
+    if (!allowedFile(rootPath, filePath)) return res.status(403).json({ error: 'Access denied' });
     try {
         await writeFile(filePath, content, 'utf8');
         invalidateCachedFile(filePath);

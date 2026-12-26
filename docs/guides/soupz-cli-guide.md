@@ -1,4 +1,4 @@
-# Soupz CLI v0.3.0 guide
+# Soupz CLI guide
 
 Soupz CLI starts a local daemon and interactive REPL that route work to AI
 provider CLIs already installed on this computer. It is an orchestration and
@@ -13,6 +13,7 @@ From an existing checkout:
 
 ```bash
 npm install
+npm run build:dashboard
 npm run smoke:cli
 npm run dev
 ```
@@ -42,7 +43,7 @@ node bin/soupz.js --no-open --no-motion
 | `sync` | Runs the local Supabase CLI and pushes database migrations. This is an external-state operation, not a setup or read-only command. Review the target before using it. |
 | no command | Starts the daemon and REPL. `--no-open` suppresses browser launch; `--no-motion` disables animated terminal status. |
 
-Other startup options shown by `--help` include `--port <port>`, `--cloud`, and
+Other startup options shown by `--help` include `--port <port>`, `--lan`, `--cloud`, and
 `--yolo`. `--cloud` creates an internet tunnel. `--yolo` enables provider
 permission-bypass behavior; use it only when that increased authority is
 intentional.
@@ -63,13 +64,17 @@ provider lane to execute its prompt.
 
 ## Starting the daemon and REPL
 
-```bash
-node bin/soupz.js --no-open
-```
+Run `npx soupz-cli` **inside the project folder**. The daemon serves the dashboard, API and WebSocket at the same address. No Supabase account or separate web server is needed.
 
-The daemon binds to `127.0.0.1:7533` by default. Override the port with
-`--port 8000`. The displayed pairing code and resulting session token are
-short-lived credentials; do not paste them into logs, issues, or chat.
+| Device | Command | How to connect |
+| --- | --- | --- |
+| Laptop | `npx soupz-cli` | Open the printed address, normally `http://localhost:7533`. Local access signs you in automatically. |
+| Phone on trusted Wi-Fi | `npx soupz-cli --lan` | Scan the terminal QR. It opens the laptop’s LAN address over unencrypted HTTP. |
+| Phone on another network | `npx soupz-cli --cloud` | Scan the QR for the HTTPS tunnel. Keep the CLI and tunnel running. |
+
+Use `--port 8000` to change the port or `--no-open` to skip browser launch. Phone links contain a single-use, nine-character code valid for five minutes. To pair manually, open the printed phone address at `/code` and enter the latest code. Reloading the dashboard reuses the session until expiry or daemon restart. Keep links and codes private.
+
+The launch folder supplies files, git, terminals and agent runs. Starting in your home folder skips recursive indexing and watching. Select a project folder or restart from it. A folder without Git works too.
 
 Inside the REPL, `/help` is the authoritative complete command list. These are
 the core navigation and inspection commands:
@@ -112,7 +117,7 @@ files. Common settings are:
 | --- | --- |
 | `SOUPZ_REMOTE_PORT` / `--port` | Select daemon port. |
 | `SOUPZ_BIND_HOST` | Select bind host; the default is loopback. |
-| `SOUPZ_APP_URL` | Select browser/pairing base URL. |
+| `SOUPZ_APP_URL` | Use a separately hosted dashboard that can reach the daemon. |
 | `SOUPZ_ALLOWED_ORIGINS` | Add allowed browser origins. |
 | `SOUPZ_ALLOWED_ROOTS` | Restrict selectable workspace roots. |
 | `SOUPZ_REDUCE_MOTION=1` / `--no-motion` | Disable terminal animation. |

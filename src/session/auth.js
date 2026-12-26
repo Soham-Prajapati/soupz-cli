@@ -1,21 +1,21 @@
 import chalk from 'chalk';
 
 export const AuthMixin = {
-    loginAgent(agentId) {
+    async loginAgent(agentId) {
         const a = this.registry.get(agentId);
         if (!a) { console.log(chalk.red(`  Unknown: ${agentId}. /agents`)); return; }
         console.log(chalk.hex('#4ECDC4')(`  🔑 Logging into ${a.icon} ${a.name}…`));
         try {
-            this.auth.login(agentId);
+            await this.auth.login(agentId);
             console.log(chalk.green(`  ✔ Logged in to ${a.name}`));
-        } catch (err) { console.log(chalk.yellow(`  ℹ  Run: ${a.binary || agentId} auth login`)); }
+        } catch (err) { console.log(chalk.yellow(err.message)); }
     },
 
-    logoutAgent(agentId) {
+    async logoutAgent(agentId) {
         const a = this.registry.get(agentId);
         if (!a) { console.log(chalk.red(`  Unknown: ${agentId}`)); return; }
         try {
-            this.auth.logout(agentId);
+            await this.auth.logout(agentId);
             console.log(chalk.hex('#FF6B6B')(`  🚪 Logged out of ${a.name}`));
         } catch { console.log(chalk.yellow(`  ℹ  Run: ${a.binary || agentId} auth logout`)); }
     },

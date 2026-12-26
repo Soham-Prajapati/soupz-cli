@@ -1,8 +1,15 @@
 import { useState, useEffect, useRef, lazy, Suspense, useMemo, useCallback } from 'react';
 import Editor, { DiffEditor, loader } from '@monaco-editor/react';
+import * as monaco from 'monaco-editor/editor';
+import 'monaco-editor/basic-languages/monaco.contribution';
+import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import ErrorBoundary from '../shared/ErrorBoundary';
 import { useThemeVars } from '../../hooks/useThemeVars';
 import { flattenFilePaths } from '../../lib/tree';
+
+// The daemon never grants external scripts access to an authenticated workspace.
+self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
+loader.config({ monaco });
 
 let lastThemeSignature = null;
 

@@ -1,21 +1,21 @@
 // orders.js — order lifecycle management and order API routes
 
-import { execSync, spawn } from 'child_process';
+import { AgentSpawner } from '../../../src/agents/spawner.js';
+import { AgentRegistry } from '../../../src/agents/registry.js';
+import { DEFAULTS_DIR, loadAgentDefinition } from '../../../src/config.js';
+import { priority, noReadyMessage } from '../../../src/agents/runtime.js';
 import { existsSync, readFileSync } from 'fs';
-import { join, resolve } from 'path';
+import { join } from 'path';
 import {
     app,
-    ctx,
     supabase,
     SUPABASE_TABLE,
     orders,
-    orderRuntimes,
     orderMetrics,
     pendingOrderQueue,
     wss,
     authenticatedClients,
     requireAuth,
-    CLI_ENTRY,
     REPO_ROOT,
     WEB_AGENT_ALIASES,
     MAX_CONCURRENT_ORDERS,
@@ -37,7 +37,6 @@ import {
     pushOrderOutputDelta,
     flushOrderOutputDeltas,
     cancelOrderChildren,
-    toStreamChunk,
     nowIso,
     toOrderSummary,
     pushOrderEvent,
@@ -45,7 +44,6 @@ import {
     broadcastOrderUpdate,
     processOrderQueue,
     normalizeAllowedAgents,
-    resolveRunAgent,
     resolveAutoRunAgent,
     getInstalledAgentsInPriorityOrder,
     getReadyAgentsInPriorityOrder,
@@ -55,12 +53,10 @@ import {
     clampDeepWorkerCount,
     resolveDeepWorkerLimit,
     getAgentRuntimeReadiness,
-    resolveAgentBinary,
     normalizeModelId,
     normalizeAgentModelMap,
     getSelectedModelForAgent,
     reportAgentRateLimit,
-    isAgentCoolingDown,
 } from './shared.js';
 import { startDeepOrchestratedOrder } from './deep-mode.js';
 import { archiveOrderResult } from './run-archive.js';
@@ -71,57 +67,16 @@ function looksLikeRateLimitFailure(text = '') {
     return /\b429\b|rate limit|quota|too many requests|resource exhausted|usage limit/.test(sample);
 }
 
-function looksLikeTrustFailure(text = '') {
-    const sample = String(text || '').toLowerCase();
-    if (!sample) return false;
-    return /not inside a trusted directory|--skip-git-repo-check|detected dubious ownership|unsafe repository|not a git repository/.test(sample);
-}
-
-// ─── Single-agent order execution ─────────────────────────────────────────────
-
-export function startSingleAgentOrder(order, runAgent, mcpServers) {
+// Own the CLI process directly so cancellation and exit don't depend on a wrapper.
+export async function startSingleAgentOrder(order, runAgent, mcpServers = []) {
     const runtime = createOrderRuntime(order);
-    const args = [CLI_ENTRY, 'ask', runAgent, order.prompt];
-    const selectedModel = getSelectedModelForAgent(order, runAgent);
-    if (selectedModel) {
-        args.push('--model', selectedModel);
-    }
-
-    const agentBinary = resolveAgentBinary(runAgent) || runAgent;
-
-    // Before spawning, verify binary is available
-    try {
-        execSync(`command -v "${agentBinary}"`, { timeout: 2000, stdio: 'ignore' });
-    } catch {
-        const fallbackOrder = ['gemini', 'codex', 'copilot', 'claude-code'];
-        const nextAgent = fallbackOrder.find((a) => a !== runAgent && getAgentRuntimeReadiness(a, order.cwd || REPO_ROOT).ready);
-        if (nextAgent) {
-            pushOrderEvent(order, 'agent.binary_missing', { agent: runAgent, fallback: nextAgent });
-            startSingleAgentOrder(order, nextAgent, mcpServers);
-            return;
-        }
-    }
-
-    const spawnEnv = { ...process.env };
-    if (mcpServers.length > 0) {
-        spawnEnv.SOUPZ_MCP_SERVERS = JSON.stringify(mcpServers);
-    }
-
-    const spawnStartTime = Date.now();
-    const child = spawn(process.execPath, args, {
-        cwd: order.cwd,
-        env: spawnEnv,
-        stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    registerOrderChild(runtime, 'single', child, { kind: 'single', agent: runAgent });
-
     let settled = false;
-
     const finalize = (status, payload = {}) => {
         if (settled) return;
         settled = true;
         flushOrderOutputDeltas(order, runtime, 'single:');
         order.finishedAt = nowIso();
+        order.waiting = false;
         if (payload.exitCode !== undefined) order.exitCode = payload.exitCode;
         if (runtime.cancelRequested) {
             order.status = 'cancelled';
@@ -140,7 +95,7 @@ export function startSingleAgentOrder(order, runAgent, mcpServers) {
         const duration = Date.now() - (order.createdAt ? new Date(order.createdAt).getTime() : Date.now());
         orderMetrics.totalDurationMs += duration;
         order.durationMs = duration;
-        const agent = order.run_agent || order.agent || 'unknown';
+        const agent = order.runAgent || order.agent || 'unknown';
         orderMetrics.byAgent[agent] = (orderMetrics.byAgent[agent] || 0) + 1;
         void persistOrder(order);
         void archiveOrderResult(order);
@@ -149,107 +104,69 @@ export function startSingleAgentOrder(order, runAgent, mcpServers) {
         cleanupOrderRuntime(order.id);
     };
 
-    order.pid = child.pid;
     order.status = 'running';
     order.startedAt = nowIso();
-    pushOrderEvent(order, 'chef.started', {
-        pid: child.pid,
-        mode: 'ask',
-        agent: runAgent,
-        model: selectedModel || null,
+    const registry = new AgentRegistry();
+    const spawner = new AgentSpawner(registry);
+    spawner.on('spawn', (agent, child) => {
+        registerOrderChild(runtime, 'single', child, { kind: 'single', agent });
+        order.pid = child.pid;
+        pushOrderEvent(order, 'chef.started', { pid: child.pid, mode: 'ask', agent, model: getSelectedModelForAgent(order, agent) });
+        void persistOrder(order);
+        broadcastOrderUpdate(order);
     });
-    void persistOrder(order);
-    broadcastOrderUpdate(order);
-
-    child.stdout.on('data', (chunk) => {
-        const text = chunk.toString();
+    spawner.on('waiting', agent => {
+        order.waiting = true;
+        pushOrderEvent(order, 'chef.waiting', { agent });
+        broadcastOrderUpdate(order);
+    });
+    spawner.on('raw', (_, line) => {
+        order.rawLog = ((order.rawLog || '') + line).slice(-200000);
+    });
+    spawner.on('output', (agent, { text }) => {
+        if (order.waiting) {
+            order.waiting = false;
+            broadcastOrderUpdate(order);
+        }
         touchOrderChild(runtime, 'single');
-        order.stdout += text;
-        if (order.stdout.length > 200000) order.stdout = order.stdout.slice(-200000);
-        appendLaneBuffer(order, runAgent, text);
-        pushOrderOutputDelta(order, runtime, 'single:stdout', 'chef.output.delta', { stream: 'stdout', chars: text.length, agent: runAgent });
-        const streamMsg = JSON.stringify({ type: 'agent_chunk', orderId: order.id, chunk: toStreamChunk(text), agentId: runAgent });
+        order.stdout = (order.stdout + text).slice(-200000);
+        appendLaneBuffer(order, agent, text);
+        pushOrderOutputDelta(order, runtime, 'single:stdout', 'chef.output.delta', { stream: 'stdout', chars: text.length, agent });
+        const message = JSON.stringify({ type: 'agent_chunk', orderId: order.id, chunk: text, agentId: agent });
         for (const client of wss.clients) {
-            if (client.readyState === 1 && authenticatedClients.has(client)) {
-                client.send(streamMsg);
+            if (client.readyState === 1 && authenticatedClients.has(client)) client.send(message);
+        }
+    });
+
+    const attempt = async agent => {
+        registry.agents.set(agent, loadAgentDefinition(join(DEFAULTS_DIR, agent + '.md')));
+        await spawner.run(agent, order.prompt, order.cwd, {
+            model: getSelectedModelForAgent(order, agent),
+            env: mcpServers.length ? { SOUPZ_MCP_SERVERS: JSON.stringify(mcpServers) } : {},
+        });
+        setChildFinished(runtime, 'single', 0);
+        finalize('completed', { exitCode: 0 });
+    };
+    try {
+        if (!runAgent) throw new Error(noReadyMessage(order.allowedAgents || priority));
+        await attempt(runAgent);
+    } catch (err) {
+        setChildFinished(runtime, 'single', err.exitCode || 1);
+        if (order.agent === 'auto' && err.retryable && !runtime.cancelRequested) {
+            const next = getReadyAgentsInPriorityOrder(order.cwd, order.allowedAgents).ready.find(id => id !== runAgent);
+            if (next) {
+                order.fallback = { from: runAgent, to: next, message: err.message };
+                order.runAgent = next;
+                order.waiting = false;
+                order.selectedModel = null;
+                pushOrderEvent(order, 'agent.fallback', order.fallback);
+                try { return await attempt(next); } catch (retryError) { err = retryError; }
             }
         }
-    });
-
-    child.stderr.on('data', (chunk) => {
-        const text = chunk.toString();
-        touchOrderChild(runtime, 'single');
-        order.stderr += text;
-        if (order.stderr.length > 120000) order.stderr = order.stderr.slice(-120000);
-        appendLaneBuffer(order, runAgent, `[stderr] ${text}`);
-        pushOrderOutputDelta(order, runtime, 'single:stderr', 'chef.output.delta', { stream: 'stderr', chars: text.length, agent: runAgent });
-    });
-
-    child.on('error', (err) => {
-        finalize('failed', { message: err.message, exitCode: 1 });
-    });
-
-    child.on('close', (code) => {
-        const duration = Date.now() - spawnStartTime;
-        if (code !== 0 && !runtime.cancelRequested) {
-            const trustSample = `${order.stderr || ''}\n${order.stdout || ''}`.slice(-12000);
-            const currentCwd = resolve(order.cwd || REPO_ROOT);
-            const repoRoot = resolve(REPO_ROOT);
-            if (looksLikeTrustFailure(trustSample) && currentCwd !== repoRoot && !order._trustRetryFromRepoRoot) {
-                order._trustRetryFromRepoRoot = true;
-                order.cwd = repoRoot;
-                pushOrderEvent(order, 'agent.trust_retry', {
-                    agent: runAgent,
-                    exitCode: code,
-                    fromCwd: currentCwd,
-                    retryCwd: repoRoot,
-                });
-                startSingleAgentOrder(order, runAgent, mcpServers);
-                return;
-            }
-        }
-
-        if (code !== 0 && duration < 2000 && !order._instantCrashRetried) {
-            order._instantCrashRetried = true;
-            pushOrderEvent(order, 'agent.instant_crash', { agent: runAgent, duration, exitCode: code });
-            const fallbackOrder = ['gemini', 'codex', 'copilot'];
-            const nextAgent = fallbackOrder.find((a) => a !== runAgent && getAgentRuntimeReadiness(a, order.cwd || REPO_ROOT).ready);
-            if (nextAgent) { startSingleAgentOrder(order, nextAgent, mcpServers); return; }
-        }
-
-        if (code !== 0 && !runtime.cancelRequested) {
-            const outputSample = `${order.stderr || ''}\n${order.stdout || ''}`.slice(-12000);
-            if (looksLikeRateLimitFailure(outputSample)) {
-                reportAgentRateLimit(runAgent, 'runtime_rate_limit');
-                order._rateLimitFallbackRetries = (order._rateLimitFallbackRetries || 0) + 1;
-                const canRetry = order._rateLimitFallbackRetries <= 2;
-                if (canRetry) {
-                    const fallbackOrder = ['gemini', 'codex', 'copilot', 'claude-code'];
-                    const nextAgent = fallbackOrder.find((candidate) => {
-                        if (candidate === runAgent) return false;
-                        if (isAgentCoolingDown(candidate)) return false;
-                        return getAgentRuntimeReadiness(candidate, order.cwd || REPO_ROOT).ready;
-                    });
-                    if (nextAgent) {
-                        pushOrderEvent(order, 'agent.rate_limited', {
-                            agent: runAgent,
-                            exitCode: code,
-                            fallback: nextAgent,
-                            retry: order._rateLimitFallbackRetries,
-                        });
-                        startSingleAgentOrder(order, nextAgent, mcpServers);
-                        return;
-                    }
-                }
-            }
-        }
-
-        if (code === 0) {
-            finalize('completed', { exitCode: code });
-        } else {
-            finalize('failed', { exitCode: code });
-        }
-    });
+        if (looksLikeRateLimitFailure(err.message)) reportAgentRateLimit(order.runAgent, 'runtime_rate_limit');
+        if (!runtime.cancelRequested) order.stderr = err.message;
+        finalize('failed', { message: err.message, exitCode: err.exitCode || 1 });
+    }
 }
 
 // ─── Interactive input handling ───────────────────────────────────────────────
@@ -410,24 +327,11 @@ app.post('/api/orders', requireAuth, async (req, res) => {
             skipped: auto.skipped || [],
         };
     } else {
-        const resolved = resolveRunAgent(agent, allowedAgents);
-        runAgent = resolved.agent;
-        routeMeta = {
-            method: resolved.fallback ? 'explicit-fallback' : 'explicit',
-            fallback: resolved.fallback || false,
-            originalRequest: resolved.originalRequest || null,
-            confidence: 1,
-            justification: {
-                selected: runAgent,
-                reason: resolved.fallback
-                    ? `Requested agent ${requestedAgent} unavailable; using ${runAgent} via fallback chain.`
-                    : `Requested agent ${requestedAgent} explicitly selected by user.`,
-                candidates: [],
-                signals: [],
-            },
-            available: getInstalledAgentsInPriorityOrder(),
-            ready: getReadyAgentsInPriorityOrder(orderCwd, allowedAgents).ready,
-        };
+        if (!priority.includes(agent) || (allowedAgents && !allowedAgents.includes(agent))) {
+            return res.status(400).json({ error: 'Unknown or disabled agent: ' + agent });
+        }
+        runAgent = agent;
+        routeMeta = { method: 'explicit', available: getInstalledAgentsInPriorityOrder(), ready: getAgentRuntimeReadiness(agent).ready ? [agent] : [] };
     }
 
     if (!prompt) {
@@ -463,6 +367,7 @@ app.post('/api/orders', requireAuth, async (req, res) => {
         pendingQuestions: [],
         pendingAnswers: {},
         allowedAgents,
+        mcpServers,
     };
 
     // Read workspace config for agent context
@@ -513,6 +418,11 @@ app.post('/api/orders', requireAuth, async (req, res) => {
     orders.set(id, order);
     void persistOrder(order);
     broadcastOrderUpdate(order);
+
+    if (!runAgent) {
+        await startSingleAgentOrder(order, null);
+        return res.status(202).json(toOrderSummary(order));
+    }
 
     // Check concurrency limit
     if (getActiveOrderCount() >= MAX_CONCURRENT_ORDERS) {
@@ -572,6 +482,7 @@ app.get('/api/orders/:id', requireAuth, async (req, res) => {
         const summary = toOrderSummary(memOrder);
         return res.json({
             ...summary,
+            rawLog: req.query.raw === 'true' ? memOrder.rawLog : undefined,
             pid: memOrder.pid, exitCode: memOrder.exitCode,
             events: memOrder.events, stdout: memOrder.stdout, stderr: memOrder.stderr,
             laneBuffers: memOrder.laneBuffers || {},

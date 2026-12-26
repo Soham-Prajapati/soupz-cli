@@ -1,10 +1,8 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, unlinkSync } from 'fs';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
-import { execFile } from 'child_process';
 import { DATA_DIR } from '../config.js';
 
-const COPILOT_FAST_MODEL = process.env.SOUPZ_COPILOT_FAST_MODEL || 'gpt-4.1';
 
 const POOL_DIR = join(DATA_DIR, 'memory-pool');
 
@@ -109,32 +107,6 @@ export class MemoryPool {
         }
         if (allChunks.length === 0) return [];
 
-        // Try AI-powered recall via GPT-5-mini (smarter semantic matching)
-        try {
-            const chunkSummaries = allChunks.slice(0, 30).map((c, i) => 
-                `${i}: [${c.tags.join(',')}] ${c.content.slice(0, 100)}`
-            ).join('\n');
-            
-            const aiResult = await new Promise((resolve, reject) => {
-                execFile('gh', ['copilot', '--model', COPILOT_FAST_MODEL, '-p',
-                    `Given this query: "${query.slice(0, 200)}"\n\nWhich of these memory chunks are most relevant? Reply with ONLY comma-separated indices (e.g., "0,3,7"), nothing else.\n\n${chunkSummaries}`,
-                    '--allow-all-tools'], {
-                    timeout: 10000, maxBuffer: 1024 * 4,
-                }, (err, stdout) => {
-                    if (err) { reject(err); return; }
-                    resolve(stdout.trim());
-                });
-            });
-            
-            const indices = aiResult.replace(/[^0-9,]/g, '').split(',')
-                .map(Number).filter(i => !isNaN(i) && i >= 0 && i < allChunks.length);
-            
-            if (indices.length > 0) {
-                return indices.slice(0, maxResults).map(i => ({ ...allChunks[i], score: 100 - indices.indexOf(i) }));
-            }
-        } catch { /* fall through to keyword matching */ }
-
-        // Fallback: keyword + tag matching
         const queryLower = query.toLowerCase();
         const results = [];
         for (const chunk of allChunks) {

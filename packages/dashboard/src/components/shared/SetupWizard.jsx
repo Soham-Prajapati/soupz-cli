@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { AlertCircle, CheckCircle2, Download, Loader2, X, Terminal, Server, Cpu } from 'lucide-react';
-import { checkSystemCLIs, manageSystemCLI } from '../../lib/daemon';
+import { checkSystemCLIs, manageSystemCLI, hasReadyAgent } from '../../lib/daemon';
 import { cn } from '../../lib/cn';
 import { pushToast } from './NotificationToast.jsx';
 import { OVERLAY_Z } from '../../lib/overlayZ.js';
@@ -19,11 +19,6 @@ export default function SetupWizard({ isOpen, onClose }) {
       const data = await checkSystemCLIs();
       setClis(data || []);
       setError(null);
-      
-      // If all required CLIs are ready, mark setup complete.
-      if (data && data.length > 0 && data.every(c => c.installed && (typeof c.ready === 'boolean' ? c.ready : true))) {
-        localStorage.setItem('soupz_setup_completed', 'true');
-      }
     } catch (err) {
       setError('Failed to check system CLIs');
     } finally {
@@ -66,7 +61,7 @@ export default function SetupWizard({ isOpen, onClose }) {
     }
   };
 
-  const allInstalled = clis.length > 0 && clis.every(c => c.installed && (typeof c.ready === 'boolean' ? c.ready : true));
+  const ready = hasReadyAgent(clis);
 
   if (!isOpen) return null;
 
@@ -165,7 +160,7 @@ export default function SetupWizard({ isOpen, onClose }) {
 
                         {isReady ? (
                           <CheckCircle2 className="w-6 h-6 text-green-500" />
-                        ) : canInstall ? (
+                        ) : cli.installed ? null : canInstall ? (
                           <button
                             onClick={() => handleInstall(cli.name)}
                             disabled={!!installing}
@@ -212,18 +207,18 @@ export default function SetupWizard({ isOpen, onClose }) {
           {/* Footer */}
           <div className="px-6 py-4 bg-zinc-800/30 border-t border-zinc-800 flex items-center justify-between">
             <p className="text-xs text-zinc-500 max-w-[300px]">
-              Soupz needs these tools to interact with your local environment securely.
+              Sign in to one AI tool on your computer to start chatting.
             </p>
             <button
-              onClick={() => handleWizardClose({ completed: allInstalled })}
+              onClick={() => handleWizardClose({ completed: ready })}
               className={cn(
                 "px-6 py-2 rounded-xl text-sm font-semibold transition-all",
-                allInstalled
+                ready
                   ? "bg-white text-black hover:bg-zinc-200"
                   : "bg-zinc-800 text-zinc-400 hover:text-white"
               )}
             >
-              {allInstalled ? 'Get Started' : 'Skip for now'}
+              {ready ? 'Get Started' : 'Skip for now'}
             </button>
           </div>
         </motion.div>

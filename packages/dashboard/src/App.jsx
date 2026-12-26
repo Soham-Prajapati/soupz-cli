@@ -30,10 +30,10 @@ import { supabase, isSupabaseConfigured } from './lib/supabase.js';
 import {
   checkDaemonHealth, subscribeToDaemon, sendAgentPrompt, subscribeDaemonMessages,
   getFileTree, readFile, writeFile, getGitStatus, getGitDiff,
-  gitStage, gitCommit, gitPush, checkSystemCLIs,
+  gitStage, gitCommit, gitPush, checkSystemCLIs, hasReadyAgent,
   listTerminals, killTerminalById, getOrderDetail,
   submitOrderInput, getDevServerUrl, setDaemonToken,
-  setDaemonUrl,
+  setDaemonUrl, bundledDashboard, docsSite,
 } from './lib/daemon.js';
 import { cn } from './lib/cn';
 import { flattenFilePaths } from './lib/tree';
@@ -252,10 +252,13 @@ const initialRouteState = () => ({
 
 export default function App() {
   const [route, setRoute] = useState(initialRouteState);
-  const { path, search } = route;
+  const { search } = route;
+  const path = bundledDashboard && route.path === '/' ? '/dashboard' : route.path;
+  const pairingPage = path === '/code' || path === '/connect';
 
-  const navigate = useCallback((to) => {
-    window.history.pushState({}, '', to);
+  const navigate = useCallback((to, replace = false) => {
+    if (replace) window.history.replaceState({}, '', to);
+    else window.history.pushState({}, '', to);
     setRoute({ path: window.location.pathname, search: window.location.search });
   }, []);
 
@@ -274,6 +277,7 @@ export default function App() {
   // Bootstrap daemon connection from URL query params.
   // This enables one-click links from dev-web stack and phone pairing handoff.
   useEffect(() => {
+    if (bundledDashboard || docsSite || path === '/terminal') return;
     try {
       const params = new URLSearchParams(window.location.search);
       const remote = params.get('remote');
@@ -307,6 +311,7 @@ export default function App() {
     return normalized;
   });
   const [workspaceOnline, setWorkspaceOnline] = useState(false);
+  const [needsPairing, setNeedsPairing] = useState(null);
   const [workspaceMachine, setWorkspaceMachine] = useState(null);
   const [activeFleet, setActiveFleet] = useState([]); // Track background workers
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -355,7 +360,7 @@ export default function App() {
   const [pairingModalOpen, setPairingModalOpen] = useState(false);
   const [workspaceRoot, setWorkspaceRoot] = useState(null);
   const storedWorkspaceRoot = typeof window !== 'undefined' ? (localStorage.getItem('soupz_workspace_root') || '') : '';
-  const activeWorkspaceRoot = workspaceRoot || storedWorkspaceRoot || '';
+  const activeWorkspaceRoot = workspaceRoot || (bundledDashboard ? '' : storedWorkspaceRoot);
   const setupSignature = useMemo(() => {
     if (typeof window === 'undefined') return 'local::global';
     const host = localStorage.getItem('soupz_hostname') || 'local';
@@ -437,8 +442,7 @@ export default function App() {
     }
     checkSystemCLIs().then(clis => {
       if (!Array.isArray(clis) || clis.length === 0) return;
-      const missing = clis.some(c => !c.installed);
-      if (missing) {
+      if (!hasReadyAgent(clis)) {
         setSetupOpen(true);
       } else {
         completionMap[setupSignature] = {
@@ -512,7 +516,7 @@ export default function App() {
 
   async function handleOpenFolder(folderPath) {
     setWorkspaceRoot(folderPath);
-    localStorage.setItem('soupz_workspace_root', folderPath);
+    if (!bundledDashboard) localStorage.setItem('soupz_workspace_root', folderPath);
     try {
       const treeData = await getFileTree(folderPath);
       if (treeData?.tree) {
@@ -667,10 +671,18 @@ export default function App() {
     };
   }, [user]);
 
+  const checkSession = bundledDashboard && !pairingPage && path !== '/docs' && path !== '/terminal';
+  const showPairing = pairingPage || (checkSession && needsPairing === true);
+  const skipHealth = docsSite || showPairing || path === '/terminal';
+
   // Workspace health check + auto-fetch file tree for local connections
   useEffect(() => {
+    if (skipHealth) return;
+    let cancelled = false;
     async function check() {
       const h = await checkDaemonHealth();
+      if (cancelled) return;
+      setNeedsPairing(!!h.needsPairing);
       setWorkspaceOnline(h.online);
       if (h.online) {
         setWorkspaceMachine(h.machine);
@@ -690,8 +702,8 @@ export default function App() {
     }
     check();
     const id = setInterval(check, 8000);
-    return () => clearInterval(id);
-  }, [activeWorkspaceRoot]);
+    return () => { cancelled = true; clearInterval(id); };
+  }, [activeWorkspaceRoot, skipHealth]);
 
   // Supabase relay
   useEffect(() => {
@@ -731,7 +743,7 @@ export default function App() {
       }
     },
     async sendPrompt(request, onChunk) {
-      return sendAgentPrompt(request || {}, user?.id, onChunk);
+      return sendAgentPrompt({ cwd: activeWorkspaceRoot || undefined, ...request }, user?.id, onChunk);
     },
     async readFile(path) {
       return readFile(path, user?.id, activeWorkspaceRoot);
@@ -785,6 +797,21 @@ export default function App() {
     </div>
   );
 
+  if (docsSite && path !== '/' && path !== '/docs') {
+    return (
+      <main className="min-h-screen bg-bg-base grid place-items-center p-6">
+        <div className="max-w-sm space-y-4 text-text-sec">
+          <h1 className="text-xl font-semibold text-text-pri">Open your workspace</h1>
+          <p>Run <code className="text-accent">npx soupz-cli</code> in your project folder and open the address it prints.</p>
+          <p>On your phone, scan the QR from <code>--lan</code> on trusted Wi-Fi or <code>--cloud</code> from anywhere.</p>
+          <button className="text-accent" onClick={() => navigate('/docs')}>Read the docs</button>
+        </div>
+      </main>
+    );
+  }
+
+  if (checkSession && needsPairing === null) return routeLoader;
+
   // AUTH GUARD: If not logged in and using Supabase, block internal routes
   const isAuthRequired = isSupabaseConfigured();
   const isInternalRoute = path !== '/' && path !== '/docs' && path !== '/connect' && path !== '/code' && path !== '/auth' && path !== '/core';
@@ -794,10 +821,15 @@ export default function App() {
   }
 
   // /connect and /code routes
-  if (path === '/connect' || path === '/code') {
+  if (showPairing) {
     return (
       <ErrorBoundary name="Connect Page">
-        <Suspense fallback={routeLoader}><ConnectPage getParam={getParam} navigate={navigate} /></Suspense>
+        <Suspense fallback={routeLoader}>
+          <ConnectPage getParam={getParam} navigate={navigate} onPaired={() => {
+            setNeedsPairing(null);
+            navigate('/dashboard', true);
+          }} />
+        </Suspense>
       </ErrorBoundary>
     );
   }
@@ -909,7 +941,7 @@ export default function App() {
   return (
     <div className="h-[100dvh] min-h-screen flex flex-col bg-bg-base overflow-hidden">
       {/* Nav */}
-      <nav className="h-[calc(56px+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] bg-bg-surface/95 border-b border-border-subtle flex items-center px-4 gap-3 shrink-0 z-10 backdrop-blur-sm">
+      <nav className="max-lg:flex-wrap max-lg:gap-1 max-lg:px-2 max-lg:py-1 max-lg:pt-[calc(4px+env(safe-area-inset-top))] lg:h-[calc(56px+env(safe-area-inset-top))] lg:pt-[env(safe-area-inset-top)] bg-bg-surface/95 border-b border-border-subtle flex items-center px-4 gap-3 shrink-0 z-10 backdrop-blur-sm">
         {/* Logo */}
         <div className="flex items-center gap-2.5 mr-1 shrink-0">
           <div className="w-8 h-8 rounded-lg bg-accent/15 border border-accent/30 flex items-center justify-center shrink-0">
@@ -923,14 +955,14 @@ export default function App() {
 
         {/* Mode / dashboard navigation */}
         {path.startsWith('/dashboard') ? (
-          <div className="flex items-center gap-1 bg-bg-base rounded-xl p-1 border border-border-subtle">
+          <div className="flex min-w-0 overflow-x-auto max-lg:order-last max-lg:w-full items-center gap-1 bg-bg-base rounded-xl p-1 border border-border-subtle">
             <ModeBtn active={isDashboardHome} onClick={() => navigate('/dashboard')} icon={<Layers size={12} />} label="Dashboard" />
             <ModeBtn active={dashboardSection === 'chat'} onClick={() => navigate('/dashboard/chat')} icon={<Layers size={12} />} label="Chat" />
             <ModeBtn active={dashboardSection === 'build'} onClick={() => navigate('/dashboard/build')} icon={<Sparkles size={12} />} label="Build" />
             <ModeBtn active={dashboardSection === 'code'} onClick={() => navigate('/dashboard/code')} icon={<Code2 size={12} />} label="Code" />
           </div>
         ) : (
-          <div className="flex items-center gap-1 bg-bg-base rounded-xl p-1 border border-border-subtle">
+          <div className="flex min-w-0 overflow-x-auto max-lg:order-last max-lg:w-full items-center gap-1 bg-bg-base rounded-xl p-1 border border-border-subtle">
             <ModeBtn active={mode === 'simple'} onClick={() => setMode('simple')} icon={<Layers size={12} />} label="Chat" />
             <ModeBtn active={mode === 'builder'} onClick={() => setMode('builder')} icon={<Sparkles size={12} />} label="Build" />
             <ModeBtn active={mode === 'pro'} onClick={() => setMode('pro')} icon={<Code2 size={12} />} label="Code" />
@@ -1193,7 +1225,7 @@ export default function App() {
 
       {/* Onboarding Checklist (only on dashboard) */}
       <Suspense fallback={null}>
-        <OnboardingChecklist workspaceOnline={workspaceOnline} devServerUrl={devServerUrl} />
+        {path === '/dashboard' && <OnboardingChecklist workspaceOnline={workspaceOnline} devServerUrl={devServerUrl} />}
       </Suspense>
 
       <KeyboardShortcuts open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
@@ -1207,13 +1239,13 @@ function ModeBtn({ active, onClick, icon, label }) {
     <button
       onClick={onClick}
       className={cn(
-        'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-ui font-medium transition-all',
+        'flex shrink-0 max-lg:grow justify-center items-center gap-1.5 px-2 lg:px-3 py-1.5 rounded-lg text-xs font-ui font-medium transition-all',
         active
           ? 'bg-accent/12 text-accent border border-accent/25'
           : 'text-text-faint hover:text-text-sec hover:bg-bg-elevated/60',
       )}
     >
-      {icon}
+      <span className="hidden sm:inline">{icon}</span>
       {label}
     </button>
   );

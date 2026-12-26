@@ -62,3 +62,15 @@ describe('public naming and persisted-data migration', () => {
         }
     });
 });
+
+it('isolates test homes, provider binaries and package managers before imports', async () => {
+    const { homedir } = await import('node:os');
+    const { tools, resolveAgentBinary } = await import('../src/agents/runtime.js');
+    expect(homedir()).toContain('.soupz-tests-');
+    for (const [id, tool] of Object.entries(tools)) {
+        expect(resolveAgentBinary(id)).toBe(join(homedir(), tool.binary));
+    }
+    for (const name of ['npm', 'pnpm', 'npx', 'yarn']) {
+        expect(spawnSync('sh', ['-c', 'command -v ' + name], { encoding: 'utf8' }).stdout.trim()).toBe(join(homedir(), name));
+    }
+});

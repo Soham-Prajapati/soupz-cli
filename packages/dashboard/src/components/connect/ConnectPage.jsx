@@ -3,7 +3,7 @@ import { Terminal, CheckCircle, XCircle, ArrowRight, RefreshCw, QrCode, Keyboard
 import { QRCodeSVG } from 'qrcode.react';
 import { cn } from '../../lib/cn';
 import { supabase } from '../../lib/supabase';
-import { checkDaemonHealth, setDaemonToken, setDaemonUrl, getDaemonUrl } from '../../lib/daemon';
+import { bundledDashboard, checkDaemonHealth, setDaemonToken, setDaemonUrl, getDaemonUrl } from '../../lib/daemon';
 import { trackEvent } from '../../lib/instrumentation.js';
 
 const LOCAL_DAEMON_PORT = 7533;
@@ -59,42 +59,10 @@ function normalizePairingPayload(payload) {
   return { ...payload, token, success: payload.success !== false };
 }
 
-function toPersistableDaemonUrl(candidate) {
-  if (!candidate || typeof candidate !== 'string') return null;
-  const trimmed = candidate.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed.startsWith('http') ? trimmed : `http://${trimmed}`);
-    return parsed.origin.replace(/\/$/, '');
-  } catch {
-    return null;
-  }
-}
-
-function chooseDaemonUrlFromPairing({ data, attemptBaseUrl }) {
-  const hinted = [
-    data?.remoteBaseUrl,
-    data?.daemonUrl,
-    data?.baseUrl,
-    attemptBaseUrl,
-  ].map(toPersistableDaemonUrl).filter(Boolean);
-
-  const appOrigin = typeof window !== 'undefined' ? window.location.origin.replace(/\/$/, '') : '';
-  for (const candidate of hinted) {
-    if (!candidate) continue;
-    // Never persist hosted web app origin as daemon endpoint.
-    if (appOrigin && candidate === appOrigin && !/localhost|127\.0\.0\.1/.test(candidate)) continue;
-    return candidate;
-  }
-  return null;
-}
-
 async function tryPairAgainstBase(baseUrl, code) {
-  const base = baseUrl ? baseUrl.replace(/\/$/, '') : '';
-  const endpoints = [
-    base ? `${base}/api/pair` : '/api/pair',
-    base ? `${base}/pair/validate` : '/pair/validate',
-  ];
+  const base = baseUrl.replace(/\/$/, '');
+  const endpoints = [`${base}/api/pair`];
+  if (!bundledDashboard) endpoints.push(`${base}/pair/validate`);
   const attempts = [];
   let lastData = null;
   for (const target of endpoints) {
@@ -199,7 +167,7 @@ export function CountdownRing({ remainingMs, totalMs = CODE_TTL_MS, size = 120 }
 
 // ── Main component ───────────────────────────────────────────────────────────
 
-export default function ConnectPage({ getParam, navigate }) {
+export default function ConnectPage({ getParam, navigate, onPaired }) {
   const urlCode = getParam?.('code') || '';
   const urlRemote = getParam?.('remote') || '';
   const [digits, setDigits] = useState(urlCode.replace(/-/g, '').slice(0, 9).split('').concat(Array(9).fill('')).slice(0, 9));
@@ -208,7 +176,7 @@ export default function ConnectPage({ getParam, navigate }) {
   const [errorMsg, setErrorMsg] = useState('');
   const [pairingDiagnostics, setPairingDiagnostics] = useState(null);
   const [tunnelReadiness, setTunnelReadiness] = useState(null);
-  const [connectMode, setConnectMode] = useState(urlCode ? 'share' : 'code'); // code | qr | share
+  const [connectMode, setConnectMode] = useState('code'); // code | qr | share
   const [isMobileDevice, setIsMobileDevice] = useState(false);
   const [alreadyConnected, setAlreadyConnected] = useState(null); // { hostname } | null
   const inputRefs = useRef([]);
@@ -227,12 +195,12 @@ export default function ConnectPage({ getParam, navigate }) {
   useEffect(() => {
     const token = localStorage.getItem('soupz_daemon_token');
     const hostname = localStorage.getItem('soupz_hostname');
-    if (!token) return;
+    if (!token || urlCode) return;
     let cancelled = false;
     (async () => {
       try {
         const online = await checkDaemonHealth();
-        if (!cancelled && online) setAlreadyConnected({ hostname: hostname || 'Unknown' });
+        if (!cancelled && online.online) setAlreadyConnected({ hostname: hostname || 'Unknown' });
       } catch { /* not connected */ }
     })();
     return () => { cancelled = true; };
@@ -251,7 +219,7 @@ export default function ConnectPage({ getParam, navigate }) {
     // Auto submit if the URL code is valid length
     const isAuto = getParam?.('auto') === '1';
     if (clean.length === 9) {
-      if (remoteHint || isProbablyMobileDevice() || isAuto) handleConnect(clean);
+      if (bundledDashboard || remoteHint || isProbablyMobileDevice() || isAuto) handleConnect(clean);
       else setConnectMode('share');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -259,7 +227,7 @@ export default function ConnectPage({ getParam, navigate }) {
 
   // If no URL code, try fetching the current active code from daemon
   useEffect(() => {
-    if (urlCode) return;
+    if (urlCode || (bundledDashboard && !['localhost', '127.0.0.1'].includes(window.location.hostname))) return;
     if (connectMode === 'share') return;
     fetchCurrentCode();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -270,48 +238,41 @@ export default function ConnectPage({ getParam, navigate }) {
     const interval = setInterval(() => {
       const remaining = Math.max(0, expiresAt - Date.now());
       setRemainingMs(remaining);
-      if (remaining <= 0) {
+      if (remaining <= 0 && connectMode === 'share') {
         // Auto-refresh code
         fetchCurrentCode();
       }
     }, 1000);
     return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expiresAt]);
+  }, [expiresAt, connectMode]);
 
   async function fetchCurrentCode() {
-    // Try same-origin first, then stored daemon URL
-    const urls = [
-      '',
-      getDaemonUrl(),
-      `http://localhost:${LOCAL_DAEMON_PORT}`,
-    ].filter(Boolean);
-
-    for (const base of urls) {
-      try {
-        const endpoint = base ? `${base}/pair/current` : '/pair/current';
-        const res = await fetch(endpoint);
-        const data = await parseJsonSafe(res);
-        const currentCode = (data?.code || '').toString().replace(/[^A-Z0-9]/gi, '').slice(0, 9);
-        const tunnelUrls = Array.isArray(data?.tunnelUrls) ? data.tunnelUrls : [];
-        const connectTargets = Array.isArray(data?.connectTargets) ? data.connectTargets : [];
-        setTunnelReadiness({
-          hasRemoteBase: !!data?.remoteBaseUrl,
-          remoteBaseUrl: data?.remoteBaseUrl || null,
-          tunnelCount: tunnelUrls.length,
-          connectTargetCount: connectTargets.length,
-          endpoint,
-        });
-        if (currentCode.length === 9) {
-          setDigits(currentCode.split(''));
-          const ttl = (data?.expiresIn || 300) * 1000;
-          setExpiresAt(Date.now() + ttl);
-          setRemainingMs(ttl);
-          if (!isProbablyMobileDevice()) setConnectMode('share');
-          return;
-        }
-      } catch { /* try next */ }
-    }
+    try {
+      const endpoint = `${getDaemonUrl()}/pair/current`;
+      const res = await fetch(endpoint);
+      if (!res.ok) return;
+      const data = await parseJsonSafe(res);
+      const currentCode = (data?.code || '').toString().replace(/[^A-Z0-9]/gi, '').slice(0, 9);
+      const tunnelUrls = Array.isArray(data?.tunnelUrls) ? data.tunnelUrls : [];
+      const connectTargets = Array.isArray(data?.connectTargets) ? data.connectTargets : [];
+      setTunnelReadiness({
+        connectUrl: data?.remoteBaseUrl ? data.connectUrl : null,
+        hasRemoteBase: !!data?.remoteBaseUrl,
+        remoteBaseUrl: data?.remoteBaseUrl || null,
+        tunnelCount: tunnelUrls.length,
+        connectTargetCount: connectTargets.length,
+        endpoint,
+      });
+      if (currentCode.length === 9) {
+        setDigits(currentCode.split(''));
+        const ttl = (data?.expiresIn || 300) * 1000;
+        setExpiresAt(Date.now() + ttl);
+        setRemainingMs(ttl);
+        if (!isProbablyMobileDevice()) setConnectMode('share');
+        return;
+      }
+    } catch { /* Pairing codes can only be displayed on the laptop. */ }
   }
 
   async function handleConnect(overrideCode) {
@@ -344,46 +305,17 @@ export default function ConnectPage({ getParam, navigate }) {
       attemptLog.push({ source, endpoint, status: 0, message: normalizeAttemptError(err) });
     };
 
-    try {
-      if (urlRemote) {
-        const result = await tryPairAgainstBase(urlRemote, c);
-        recordResult('url-param', result);
-        if (result.ok) { finishConnect(result.data, result.baseUrl); return; }
-      }
-    } catch (err) {
-      recordException('url-param', urlRemote, err);
+    // The packaged app only sends credentials back to the listener serving it.
+    const targets = bundledDashboard ? [window.location.origin]
+      : [urlRemote, window.location.origin, getDaemonUrl(), `http://localhost:${LOCAL_DAEMON_PORT}`];
+    for (const base of new Set(targets.filter(Boolean))) {
+      const result = await tryPairAgainstBase(base, c);
+      recordResult(base === window.location.origin ? 'same-origin' : 'remote', result);
+      if (result.ok) { finishConnect(result.data, result.baseUrl); return; }
     }
 
     try {
-      const proxied = await tryPairAgainstBase(null, c);
-      recordResult('same-origin', proxied);
-      if (proxied.ok) { finishConnect(proxied.data, proxied.baseUrl); return; }
-    } catch (err) {
-      recordException('same-origin', '/api/pair', err);
-    }
-
-    try {
-      const remembered = getDaemonUrl();
-      if (remembered) {
-        const result = await tryPairAgainstBase(remembered, c);
-        recordResult('remembered-daemon', result);
-        if (result.ok) { finishConnect(result.data, result.baseUrl); return; }
-      }
-    } catch (err) {
-      recordException('remembered-daemon', getDaemonUrl() || 'unknown', err);
-    }
-
-    try {
-      const localUrl = `http://localhost:${LOCAL_DAEMON_PORT}`;
-      const result = await tryPairAgainstBase(localUrl, c);
-      recordResult('localhost', result);
-      if (result.ok) { finishConnect(result.data, localUrl); return; }
-    } catch (err) {
-      recordException('localhost', `http://localhost:${LOCAL_DAEMON_PORT}/api/pair`, err);
-    }
-
-    try {
-      if (!supabase) throw new Error('Remote pairing unavailable (Supabase not configured).');
+      if (bundledDashboard || !supabase) throw new Error('Could not reach the daemon. Check the printed address.');
       // Resolved through a SECURITY DEFINER function rather than a direct select:
       // this table holds live session tokens, so it is not readable with the anon
       // key. The function only returns a row to a caller who knows the code, and
@@ -429,11 +361,9 @@ export default function ConnectPage({ getParam, navigate }) {
       setDaemonToken(data.token);
     }
     if (data.hostname) localStorage.setItem('soupz_hostname', data.hostname);
-    const daemonUrl = chooseDaemonUrlFromPairing({ data, attemptBaseUrl: url });
-    if (daemonUrl) {
-      setDaemonUrl(daemonUrl);
-    }
-    setTimeout(() => navigate('/dashboard'), 1200);
+    setDaemonUrl(url);
+    // Drop the single-use code from history and re-check the session immediately.
+    onPaired();
   }
 
   function onDigitChange(idx, val) {
@@ -491,6 +421,7 @@ export default function ConnectPage({ getParam, navigate }) {
         ) : connectMode === 'share' ? (
           // Desktop "Share this code" view (auto-opened from npx soupz-cli)
           <ShareCodeView
+            connectUrl={tunnelReadiness?.connectUrl}
             code={code}
             isComplete={isComplete}
             remainingMs={remainingMs}
@@ -509,7 +440,7 @@ export default function ConnectPage({ getParam, navigate }) {
             <p className="text-text-sec text-sm mb-4 leading-relaxed">
               Run{' '}
               <code className="font-mono text-accent text-xs bg-bg-elevated px-1.5 py-0.5 rounded">npx soupz-cli</code>
-              {' '}in your terminal, then connect below.
+              {' '}with --lan or --cloud on your laptop, then enter the code it prints.
             </p>
 
             {/* Mode tabs */}
@@ -541,7 +472,7 @@ export default function ConnectPage({ getParam, navigate }) {
             </div>
 
             {connectMode === 'qr' ? (
-              <QRConnectMode code={code} remainingMs={remainingMs} onManual={() => setConnectMode('code')} isMobileDevice={isMobileDevice} />
+              <QRConnectMode connectUrl={tunnelReadiness?.connectUrl} code={code} remainingMs={remainingMs} onManual={() => setConnectMode('code')} isMobileDevice={isMobileDevice} />
             ) : (
             <>
               {/* Code input: 3 groups of 3 for 9 chars */}
@@ -629,8 +560,8 @@ export default function ConnectPage({ getParam, navigate }) {
                   </p>
                   <p className="text-xs text-text-sec leading-relaxed mt-1">
                     {tunnelReadiness.hasRemoteBase
-                      ? 'Remote pairing is available. You can connect from a different network or use LAN directly.'
-                      : 'LAN pairing is ready, but remote pairing is not yet reachable from outside your network.'}
+                      ? 'Scan the QR printed in your terminal.'
+                      : 'Restart with --lan or --cloud for phone access.'}
                   </p>
                   <p className="text-[11px] text-text-faint mt-2 font-mono break-all">
                     Source: {tunnelReadiness.endpoint}
@@ -669,7 +600,7 @@ export default function ConnectPage({ getParam, navigate }) {
               <div className="mt-5 flex items-start gap-2 px-3 py-2.5 rounded-lg border border-border-subtle bg-bg-base">
                 <Shield size={12} className="text-text-faint shrink-0 mt-0.5" />
                 <p className="text-[11px] text-text-faint leading-relaxed">
-                  Each code is single-use and expires in 5 minutes. Your code stays private to your machine.
+                  Each code works once and expires in 5 minutes. Keep the code and QR private.
                 </p>
               </div>
 
@@ -679,7 +610,7 @@ export default function ConnectPage({ getParam, navigate }) {
                 <ol className="space-y-2">
                   {[
                     'Open Terminal on your machine',
-                    'Run: npx soupz-cli',
+                    'Run npx soupz-cli --lan on trusted Wi-Fi or use --cloud',
                     'Scan the terminal QR or enter the 9-character code above',
                   ].map((step, i) => (
                     <li key={i} className="flex items-start gap-2.5 text-text-sec text-sm">
@@ -751,8 +682,8 @@ function AlreadyConnectedState({ hostname, onDashboard, onNewConnection, onShowC
   );
 }
 
-export function ShareCodeView({ code, isComplete, remainingMs, onEnterManually }) {
-  const connectUrl = isComplete ? `${window.location.origin}/code?code=${code}` : null;
+export function ShareCodeView({ connectUrl, code, isComplete, remainingMs, onEnterManually }) {
+  if (!connectUrl) return <p className="text-sm text-text-sec">For phone access, restart with --lan on trusted Wi-Fi or --cloud from anywhere.</p>;
   const formattedCode = formatPairingCode(code);
 
   return (
@@ -803,8 +734,7 @@ export function ShareCodeView({ code, isComplete, remainingMs, onEnterManually }
   );
 }
 
-function QRConnectMode({ code, remainingMs, onManual, isMobileDevice }) {
-  const connectUrl = code.length === 9 ? `${window.location.origin}/code?code=${code}` : null;
+function QRConnectMode({ connectUrl, code, remainingMs, onManual, isMobileDevice }) {
   const formattedCode = formatPairingCode(code);
 
   if (isMobileDevice) {
@@ -813,8 +743,7 @@ function QRConnectMode({ code, remainingMs, onManual, isMobileDevice }) {
         <QrCode size={32} className="text-text-faint mx-auto mb-3 opacity-30" />
         <p className="text-text-pri text-sm font-ui mb-1">Use this phone to scan laptop QR</p>
         <p className="text-text-sec text-xs font-ui leading-relaxed">
-          Open this connect page on your laptop, keep the QR visible there,
-          then scan it with your phone camera.
+          Scan the QR printed by npx soupz-cli --lan or npx soupz-cli --cloud.
         </p>
         <button onClick={onManual} className="mt-3 text-accent hover:text-accent-hover text-xs font-ui transition-colors">
           Enter code manually instead
@@ -848,8 +777,7 @@ function QRConnectMode({ code, remainingMs, onManual, isMobileDevice }) {
           <QrCode size={32} className="text-text-faint mx-auto mb-3 opacity-30" />
           <p className="text-text-sec text-sm font-ui mb-1">No code available yet</p>
           <p className="text-text-faint text-xs font-ui">
-            Run <code className="font-mono text-accent bg-bg-elevated px-1 rounded">npx soupz-cli</code> first,
-            then enter the code manually to generate a QR.
+            Run <code className="font-mono text-accent bg-bg-elevated px-1 rounded">npx soupz-cli --lan</code> on trusted Wi-Fi or use --cloud.
           </p>
           <button onClick={onManual} className="mt-3 text-accent hover:text-accent-hover text-xs font-ui transition-colors">
             Enter code manually

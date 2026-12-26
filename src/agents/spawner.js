@@ -1,6 +1,12 @@
 import { spawn } from 'child_process';
 import { EventEmitter } from 'events';
 import { getParser } from './parsers.js';
+import { canRetryStart, clearReadiness, tools } from './runtime.js';
+
+function redact(line) {
+    return line.replace(/(bearer\s+|(?:api[_-]?key|access_token|refresh_token|password|authorization)["']?\s*[:=]\s*["']?)[^"'\s,}]+/gi, '$1[redacted]')
+        .replace(/\b(?:gh[pousr]_|github_pat_|sk-|AIza)[\w-]{10,}/g, '[redacted]');
+}
 
 export class AgentSpawner extends EventEmitter {
     constructor(registry, { spawnProcess = spawn } = {}) {
@@ -8,101 +14,107 @@ export class AgentSpawner extends EventEmitter {
         this.registry = registry;
         this.spawnProcess = spawnProcess;
         this.processes = new Map();
+        this.rawLog = '';
     }
 
-    run(agentId, prompt, cwd, options = {}) {
+    async run(agentId, prompt, cwd, options = {}) {
         const agent = this.registry.get(agentId);
         if (!agent) throw new Error(`Unknown agent: ${agentId}`);
         if (!agent.available) throw new Error(`Agent "${agent.name}" not installed`);
         if (!agent.headless) throw new Error(`Agent "${agent.name}" is monitor-only`);
 
+        const args = [...agent.build_args];
+        const model = String(options.model || agent.selectedModel || '').trim();
+        if (model && tools[agentId]) args.splice(args.indexOf('{prompt}') - (['copilot', 'gemini'].includes(agentId) ? 1 : 0), 0, '--model', model);
+        args[args.indexOf('{prompt}')] = prompt;
+        const parser = getParser(agentId);
+        this.rawLog = '';
+        this.registry.updateState(agentId, {
+            state: 'running', currentTask: prompt.length > 80 ? prompt.slice(0, 77) + '…' : prompt,
+            startTime: Date.now(), lastOutput: '', error: null,
+        });
+        this.emit('status-change', agentId, 'running');
+
         return new Promise((resolve, reject) => {
-            // Build args from agent definition, replacing {prompt} placeholder
-            const args = (agent.build_args || []).map((a) => a === '{prompt}' ? prompt : a);
-            const forcedModel = String(options?.model || '').trim();
-            if (forcedModel) {
-                // Apply model overrides only for CLIs with known model switch semantics.
-                if (agentId === 'gemini' || agentId === 'copilot' || agentId === 'codex') {
-                    const idx = args.indexOf('--model');
-                    if (idx >= 0) {
-                        if (idx === args.length - 1) args.push(forcedModel);
-                        else args[idx + 1] = forcedModel;
-                    } else {
-                        args.push('--model', forcedModel);
-                    }
-                }
-            }
-            const parser = getParser(agentId);
-            const binary = agent.binaryPath || agent.binary;
-
-            this.registry.updateState(agentId, {
-                state: 'running',
-                currentTask: prompt.length > 80 ? prompt.slice(0, 77) + '…' : prompt,
-                startTime: Date.now(),
-                lastOutput: '',
-                error: null,
-            });
-            this.emit('status-change', agentId, 'running');
-
-            const proc = this.spawnProcess(binary, args, {
-                cwd: cwd || process.cwd(),
-                env: { ...process.env },
-                stdio: ['ignore', 'pipe', 'pipe'],
-            });
-
-            this.processes.set(agentId, proc);
-            this.registry.updateState(agentId, { pid: proc.pid });
-
-            let fullOutput = '';
-            let lineBuffer = '';
+            let proc, drainTimer, waitTimer;
+            let fullOutput = '', stderr = '', diagnostic = '', failure = '';
             let settled = false;
-
-            const processLine = (line) => {
-                const parsed = parser(line);
-                if (parsed) {
-                    fullOutput += parsed.text + '\n';
-                    const snippet = parsed.text.length > 120 ? parsed.text.slice(0, 117) + '…' : parsed.text;
-                    this.registry.updateState(agentId, { state: 'streaming', lastOutput: snippet });
-                    this.emit('output', agentId, parsed);
-                }
+            const buffers = { stdout: '', stderr: '' };
+            const resetWait = () => {
+                clearTimeout(waitTimer);
+                waitTimer = setTimeout(() => this.emit('waiting', agentId), 15000);
+                waitTimer.unref?.();
             };
-
-            proc.stdout.on('data', (chunk) => {
-                lineBuffer += chunk.toString();
-                const lines = lineBuffer.split('\n');
-                lineBuffer = lines.pop() || '';
-                lines.forEach(processLine);
-            });
-
-            proc.stderr.on('data', (chunk) => {
-                const t = chunk.toString().trim();
-                if (t) this.emit('output', agentId, { type: 'stderr', text: t });
-            });
-
-            const finish = ({ code = null, error = null }) => {
+            const processLine = (stream, line) => {
+                line = redact(line);
+                this.rawLog = (this.rawLog + line + '\n').slice(-200000);
+                this.emit('raw', agentId, line + '\n', stream);
+                if (stream === 'stderr') {
+                    stderr = (stderr + line + '\n').slice(-12000);
+                    return;
+                }
+                const parsed = parser(line);
+                if (!parsed) {
+                    if (!line.startsWith('{')) diagnostic = (diagnostic + line + '\n').slice(-4000);
+                    return;
+                }
+                if (parsed.type === 'error') { failure = parsed.text; return; }
+                resetWait();
+                fullOutput += parsed.text;
+                this.registry.updateState(agentId, { state: 'streaming', lastOutput: parsed.text.slice(0, 120) });
+                this.emit('output', agentId, parsed);
+            };
+            const finish = (code, signal, error) => {
                 if (settled) return;
                 settled = true;
-                if (lineBuffer.trim()) processLine(lineBuffer);
+                clearTimeout(drainTimer);
+                for (const [stream, line] of Object.entries(buffers)) if (line) processLine(stream, line);
+                clearTimeout(waitTimer);
                 this.processes.delete(agentId);
-                if (!error && code === 0) {
+                if (!error && code === 0 && !failure && fullOutput.trim()) {
                     this.registry.updateState(agentId, { state: 'done', pid: null });
                     this.emit('status-change', agentId, 'done');
                     this.emit('done', agentId, fullOutput);
-                    resolve(fullOutput);
-                } else {
-                    const message = error?.message || `Exited with code ${code ?? 'unknown'}`;
-                    this.registry.updateState(agentId, { state: 'error', error: message, pid: null });
-                    this.emit('status-change', agentId, 'error');
-                    this.emit('error-event', agentId, message);
-                    reject(error instanceof Error ? error : new Error(message));
+                    return resolve(fullOutput);
                 }
+                const message = failure || error?.message || stderr.trim() || diagnostic.trim()
+                    || (signal ? 'Terminated by ' + signal : code ? 'Exited with code ' + code : 'Agent exited without an answer');
+                const retryable = !proc?.killed && !fullOutput && (!!error || canRetryStart(message, code));
+                if (retryable) clearReadiness(agentId);
+                this.registry.updateState(agentId, { state: 'error', error: message, pid: null });
+                this.emit('status-change', agentId, 'error');
+                this.emit('error-event', agentId, message);
+                reject(Object.assign(new Error(message), { exitCode: code || 1, retryable }));
             };
-
-            // ChildProcess may emit `error` and later `close`. Finalizing through
-            // one idempotent path prevents duplicate terminal transitions,
-            // duplicate meter entries, and a second promise settlement attempt.
-            proc.once('close', (code) => finish({ code }));
-            proc.once('error', (error) => finish({ error }));
+            try {
+                proc = this.spawnProcess(agent.binaryPath || agent.binary, args, {
+                    cwd: cwd || process.cwd(), env: { ...process.env, ...options.env }, stdio: ['ignore', 'pipe', 'pipe'],
+                });
+            } catch (error) { return finish(null, null, error); }
+            this.processes.set(agentId, proc);
+            this.registry.updateState(agentId, { pid: proc.pid });
+            resetWait();
+            for (const stream of Object.keys(buffers)) {
+                proc[stream].setEncoding?.('utf8');
+                proc[stream].on('data', chunk => {
+                    if (settled) return;
+                    const lines = (buffers[stream] + chunk).split(/\r?\n/);
+                    buffers[stream] = lines.pop();
+                    for (const line of lines) processLine(stream, line);
+                });
+            }
+            // Normally close follows exit after stdio drains. Descendants may inherit pipes.
+            proc.once('exit', (code, signal) => {
+                if (settled) return;
+                drainTimer = setTimeout(() => {
+                    proc.stdout.destroy?.();
+                    proc.stderr.destroy?.();
+                    finish(code, signal);
+                }, 250);
+            });
+            proc.once('close', finish);
+            proc.once('error', error => finish(null, null, error));
+            this.emit('spawn', agentId, proc);
         });
     }
 
@@ -110,6 +122,9 @@ export class AgentSpawner extends EventEmitter {
         const proc = this.processes.get(agentId);
         if (proc) {
             proc.kill('SIGTERM');
+            setTimeout(() => {
+                if (this.processes.get(agentId) === proc) proc.kill('SIGKILL');
+            }, 1500).unref();
         }
     }
 

@@ -22,14 +22,8 @@ import { UtilsMixin, generateSessionName } from './utils.js';
 import { parseMonitoringCommand } from './command-parser.js';
 import { createMeter, recordAgentRunState, recordSessionInput } from './monitoring.js';
 
-export const GEMINI_MODELS = [
-    { id: 'gemini-2.5-flash', desc: '0.1x (FAST)', cost: 0.1 },
-    { id: 'gemini-2.5-pro', desc: '1x (SMART)', cost: 1 }
-];
-export const COPILOT_MODELS = [
-    { id: 'gpt-5.1-codex', desc: '1x', cost: 1 },
-    { id: 'gpt-4.1-mini', desc: '0x (FREE)', cost: 0 }
-];
+import { readyTools, noReadyMessage } from '../agents/runtime.js';
+import { explainAgentSelection } from '../agents/routing.js';
 
 export class Session {
     constructor({ registry, spawner, orchestrator, contextManager, memory, grading, auth, userAuth, cwd, compressor, preprocessor, kitchenMonitor, mcpClient, memoryPool }) {
@@ -91,11 +85,22 @@ export class Session {
         this.spinnerTimer = null;
         this.spinnerFrame = 0;
 
+        this.orchestrator.on('auto-choice', ({ agent, previous, message }) => {
+            if (previous) {
+                console.log(chalk.yellow(`  ${previous}: ${message}. Retrying with ${agent}.`));
+                this.startSpinner(agent);
+            } else {
+                console.log(chalk.dim(`  Auto → ${agent}`));
+            }
+        });
+        this.spawner.on('waiting', id => {
+            this.stopSpinner();
+            console.log(chalk.dim(`  Still waiting for ${id}. Press Esc to cancel.`));
+        });
         this.spawner.on('output', (agentId, parsed) => {
             if (parsed?.text) {
                 // Stop spinner on first output
                 this.stopSpinner();
-                const a = this.registry.get(agentId);
                 this.getAgentTokens(agentId).out += Math.ceil(parsed.text.length / 4);
                 this.pushToLog({ role: 'assistant', agent: agentId, text: parsed.text, ts: Date.now() });
                 
@@ -104,35 +109,10 @@ export class Session {
                     void this.relay.pushChunk(this.currentOrderId, parsed.text);
                 }
 
-                // Filter out Copilot verbose usage stats logging
-                // For instance, "Total usage est:" or "API time spent:" or mock AI models usage.
-                const filteredLines = parsed.text.split('\n').filter((l) => {
-                    const text = l.trim();
-                    if (!text) return true;
-                    if (text.match(/Total usage est:|API time spent:|Total session time:|Total code changes:|Breakdown by AI model:/i)) return false;
-                    if (text.match(/^[ \t│\|└L_]+(gpt-|claude-|o3-|gemini-|llama|deepseek|qwen)/i)) return false;
-                    // Filter emoji-prefixed model usage lines (e.g. "🐙  claude-opus-4.6  307.6k in, 4.5k out...")
-                    if (text.match(/\d+\.?\d*k?\s+(in|out),?\s+\d+\.?\d*k?\s+(in|out|cached)/i)) return false;
-                    if (text.match(/Est\.\s+\d+\s+Premium\s+requests/i)) return false;
-                    return true;
-                });
-
-                let firstLinePrinted = false;
-                for (let i = 0; i < filteredLines.length; i++) {
-                    const line = filteredLines[i];
-                    const rendered = typeof this._renderInlineMarkdown === 'function' ? this._renderInlineMarkdown(line) : line;
-                    if (!firstLinePrinted && line.trim()) {
-                        process.stdout.write('\n' + chalk.hex(a?.color || '#888')(`  ${a?.icon || '○'} `) + rendered + '\n');
-                        firstLinePrinted = true;
-                    } else if (line.trim()) {
-                        process.stdout.write(chalk.hex('#555')('  ⎿ ') + rendered + '\n');
-                    } else {
-                        process.stdout.write('\n');
-                    }
-                }
+                process.stdout.write(parsed.text);
             }
         });
-        
+
         this.spawner.on('status-change', (agentId, newState) => {
             recordAgentRunState(this.meter, agentId, newState);
             if (newState === 'done') {
@@ -157,20 +137,8 @@ export class Session {
 
     _applyModelPrefs() {
         if (!this.modelPrefs) return;
-        const copilotModel = this.modelPrefs.copilot || this.modelPrefs.auto;
-        if (copilotModel) {
-            const c = this.registry.get('copilot');
-            if (c) {
-                c.build_args = ['copilot', '-p', '{prompt}', '--model', copilotModel, ...(this.yolo ? ['--allow-all-tools'] : [])];
-                // Do not set this.activeModel globally here since default is AUTO mode
-            }
-        }
-        const geminiModel = this.modelPrefs.gemini;
-        if (geminiModel) {
-            const g = this.registry.get('gemini');
-            if (g) {
-                g.build_args = ['-p', '{prompt}', '--output-format', 'stream-json', '--model', geminiModel, ...(this.yolo ? ['--yolo'] : [])];
-            }
+        for (const agent of this.registry.headless()) {
+            agent.selectedModel = this.modelPrefs[agent.id] || null;
         }
     }
 
@@ -179,7 +147,7 @@ export class Session {
             const fp = resolveDataReadPath('model-prefs.json');
             if (existsSync(fp)) return JSON.parse(readFileSync(fp, 'utf8'));
         } catch { }
-        return { auto: 'gpt-4.1' };
+        return {};
     }
 
     saveModelPrefs() {
@@ -305,6 +273,7 @@ export class Session {
             if (input === '/utensil' || input === '/model') { this.inputBuffer = '/utensil '; this.resetPromptState(); this.renderPrompt(); this.buildDropdown(); return; }
             if (input.startsWith('/utensil ') || input.startsWith('/model ')) { this.handleModel(input); return; }
             
+            if (input === '/raw') { console.log(this.spawner.rawLog || 'No raw output yet.'); return; }
             if (input === '/auto') { this.switchTool('auto'); return; }
             
             if (input === '/chain') { console.log(chalk.dim('  Usage: /chain designer→researcher "your prompt"')); return; }
@@ -361,8 +330,8 @@ export class Session {
             if (input === '/skills') { this.showSkills(); return; }
             
             if (input === '/login' || input === '/logout') { console.log(chalk.dim(`  Usage: /${input.slice(1)} <agent-id>`)); return; }
-            if (input.startsWith('/login ')) { this.loginAgent(input.slice(7).trim()); return; }
-            if (input.startsWith('/logout ')) { this.logoutAgent(input.slice(8).trim()); return; }
+            if (input.startsWith('/login ')) { await this.loginAgent(input.slice(7).trim()); return; }
+            if (input.startsWith('/logout ')) { await this.logoutAgent(input.slice(8).trim()); return; }
             
             if (input === '/user') { await this.handleUserAuth(input); return; }
             if (input.startsWith('/user ')) { await this.handleUserAuth(input); return; }
@@ -378,7 +347,7 @@ export class Session {
             const sp = input.indexOf(' ');
             const personaId = sp > 0 ? input.slice(1, sp) : input.slice(1);
             const prompt = sp > 0 ? input.slice(sp + 1) : '';
-            if (personaId === 'auto') { await this.autoRoute(prompt); return; }
+            if (personaId === 'auto') { await this.runPrompt(prompt, null); return; }
             await this.runPersona(personaId, prompt);
             return;
         }
@@ -388,44 +357,31 @@ export class Session {
             if (choice === 'Yes') { this.generateTodo(input); return; }
         }
 
-        const toolId = this.activeTool || this.pickBestTool(input);
+        await this.runPrompt(input, this.activeTool);
+    }
+
+    async runPrompt(input, pinned) {
+        const toolId = pinned || (await this.orchestrator.routeAI(input))?.agent;
+        if (!toolId) throw new Error(noReadyMessage());
         const tool = this.registry.get(toolId);
         
-        let printModel = this.activeModel;
-        if (!this.activeTool) printModel = this.modelPrefs[toolId] || null;
-
-        console.log(chalk.hex(tool?.color || '#888')(`  ${tool?.icon || '○'} ${toolId}`) + (printModel ? chalk.dim(` (${printModel})`) : ''));
+        const printModel = this.modelPrefs[toolId];
+        if (pinned) console.log(chalk.hex(tool?.color || '#888')(`  ${tool?.icon || '○'} ${toolId}`) + (printModel ? chalk.dim(` (${printModel})`) : ''));
         this.startSpinner(toolId);
         this.pushToLog({ role: 'user', text: input, ts: Date.now() });
         try {
-            const result = await this.orchestrator.runOn(toolId, input, this.cwd);
+            const result = await this.orchestrator.runOn(toolId, input, this.cwd, { auto: !pinned });
             await this.processDelegations(result, 'user');
         } catch (err) { console.log(chalk.red(`  ✖ ${err.message}`)); }
         this.stopSpinner();
     }
 
     pickBestTool(prompt) {
-        const available = this.registry.headless().filter(a => a.available);
-        if (available.length === 0) return null;
-        const lower = prompt.toLowerCase();
-        const has = (id) => !!available.find(a => a.id === id);
-
-        const geminiSignals = /\b(ui|design|frontend|css|html|visual|style|color|animation|svg|image|icon|logo|illustration|landing|page|component|react|tailwind|research|analyze|compare|summarize)\b/i;
-        const codexSignals = /\b(refactor|architecture|module|implementation|bug|fix|debug|typescript|javascript|python|codebase)\b/i;
-        const copilotSignals = /\b(github|pull request|pr|issue|merge|commit|branch|workflow|actions|terminal|shell|cli|command|devops)\b/i;
-
-        if (geminiSignals.test(lower) && has('gemini')) return 'gemini';
-        if (codexSignals.test(lower) && has('codex')) return 'codex';
-        if (copilotSignals.test(lower) && has('copilot')) return 'copilot';
-
-        if (has('gemini')) return 'gemini';
-        if (has('codex')) return 'codex';
-        if (has('copilot')) return 'copilot';
-        return available[0].id;
+        return explainAgentSelection(prompt, readyTools(this.registry).map(a => a.id)).agent;
     }
 
     pickDiverseTools(count) {
-        const available = this.registry.headless().filter(a => a.available).map(a => a.id);
+        const available = readyTools(this.registry).map(a => a.id);
         if (!available.length) return [];
         const result = [];
         for (let i = 0; i < count; i++) result.push(available[i % available.length]);
@@ -456,7 +412,7 @@ export class Session {
         if (!matches.length) return;
         
         const tools = this.pickDiverseTools(matches.length);
-        if (!tools.length) { console.log(chalk.red('  No kitchen open for delegation — install gh (Copilot) or gemini')); return; }
+        if (!tools.length) { console.log(chalk.red(noReadyMessage())); return; }
         
         console.log(chalk.hex('#A855F7')(`\n  ⚡ ${matches.length} delegation(s) from @${sourcePersonaId} — running in PARALLEL`));
         

@@ -6,10 +6,10 @@
 npx soupz-cli
 ```
 
-## 2. Pair your browser or phone
+## 2. Open the dashboard
 
-- Use the terminal QR code or pairing URL
-- Enter the 9-character code on `/code` (legacy alias: `/connect`)
+- On the laptop open the address printed in your project terminal.
+- For a phone use `npx soupz-cli --lan` on trusted Wi-Fi (unencrypted) or `npx soupz-cli --cloud` from anywhere. Scan the QR within five minutes.
 
 ## 3. Verify providers
 

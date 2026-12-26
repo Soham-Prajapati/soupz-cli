@@ -5,6 +5,8 @@
 
 import { supabase } from './supabase.js';
 
+export const bundledDashboard = import.meta.env.MODE === 'daemon';
+export const docsSite = !bundledDashboard && typeof window !== 'undefined' && window.location.hostname === 'soupz.vercel.app';
 const DEFAULT_DAEMON_URL = import.meta.env.VITE_DAEMON_URL || 'http://localhost:7533';
 const DAEMON_URL_KEY = 'soupz_daemon_url';
 const DAEMON_URL_SESSION_KEY = 'soupz_daemon_url_session';
@@ -15,6 +17,7 @@ const DAEMON_TOKEN_REFRESH_THRESHOLD_MS = 23 * 60 * 60 * 1000;
 const DAEMON_TOKEN_REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
 
 export function getDaemonUrl() {
+  if (bundledDashboard) return window.location.origin;
   return localStorage.getItem(DAEMON_URL_KEY)
     || sessionStorage.getItem(DAEMON_URL_SESSION_KEY)
     || DEFAULT_DAEMON_URL;
@@ -225,15 +228,10 @@ export function connectDaemonWS(token) {
       }
 
       if (msg.type === 'agent_chunk') {
-        const handler = wsChunkHandlers.get(msg.orderId) || wsChunkHandlers.get('*');
-        const safeChunk = sanitizeAgentChunk(msg.chunk);
-        if (safeChunk) handler?.(safeChunk, false);
-      } else if (msg.type === 'order_update' && (msg.data?.status === 'completed' || msg.data?.status === 'failed')) {
-        const handler = wsChunkHandlers.get(msg.data.id) || wsChunkHandlers.get('*');
-        handler?.('', true); // signal done
-        // Clean up handlers for this order
-        wsChunkHandlers.delete(msg.data.id);
-        wsChunkHandlers.delete('*');
+        const chunk = sanitizeAgentChunk(msg.chunk);
+        if (chunk) wsChunkHandlers.get(msg.orderId)?.(chunk);
+      } else if (msg.type === 'order_update') {
+        wsChunkHandlers.get(msg.data?.id)?.('', msg.data);
       }
     } catch { /* ignore parse errors */ }
   };
@@ -274,7 +272,7 @@ export function disconnectDaemonWS() {
   wsUrl = null;
 }
 
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && !docsSite) {
   const refreshOnActive = () => { void refreshDaemonToken(); };
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') refreshOnActive();
@@ -323,11 +321,11 @@ export async function getDevServerUrl(cwd = '') {
  */
 export async function listDirectories(path) {
   const t = getStoredToken();
-  if (!t) return null;
+  if (!t && !isLocalDaemon()) return null;
   try {
     const url = `${getDaemonUrl()}/api/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`;
     const res = await fetch(url, {
-      headers: { 'X-Soupz-Token': t },
+      headers: t ? { 'X-Soupz-Token': t } : {},
     });
     if (!res.ok) return null;
     return await res.json();
@@ -341,7 +339,7 @@ export async function listDirectories(path) {
  */
 export async function initProject({ name, path, supabase, github }) {
   const t = getStoredToken();
-  if (!t) return null;
+  if (!t && !isLocalDaemon()) return null;
   try {
     const res = await fetch(`${getDaemonUrl()}/api/fs/init`, {
       method: 'POST',
@@ -437,11 +435,12 @@ export async function getAgentModels({ refresh = false } = {}) {
 export async function checkDaemonHealth() {
   try {
     const t = getStoredToken();
-    const res = await fetch(`${getDaemonUrl()}/health`, {
+    const res = await fetch(`${getDaemonUrl()}/health/full`, {
       headers: t ? { 'X-Soupz-Token': t } : {},
     });
+    if (!res.ok) return { online: false, needsPairing: res.status === 401 };
     const data = await res.json();
-    return { online: true, version: data.version, machine: data.hostname || data.machine };
+    return { online: data.authenticated === true, version: data.version, machine: data.hostname || data.machine };
   } catch {
     return { online: false };
   }
@@ -493,6 +492,7 @@ export async function sendAgentPrompt(request, userId, onChunk) {
       // Wait for WS to be ready
       await new Promise((resolve) => {
         if (ws.readyState === 1) return resolve();
+        setTimeout(resolve, 1500);
         ws.addEventListener('open', resolve, { once: true });
         ws.addEventListener('error', resolve, { once: true });
       });
@@ -538,38 +538,47 @@ export async function sendAgentPrompt(request, userId, onChunk) {
 
         const payload = await res.json();
         const order = payload?.order || payload;
-        let settled = false;
-        const settle = (value) => {
-          if (settled) return;
-          settled = true;
-          resolve(value);
-        };
+        if (!onChunk || !order?.id) return resolve(order?.id);
 
-        if (onChunk && order?.id) {
-          // Register chunk handler for this order
-          wsChunkHandlers.set(order.id, (chunk, done) => {
-            if (done) {
-              try { onChunk('', true); } catch { /* ignore callback errors */ }
-              settle(order.id);
-            } else {
-              onChunk(chunk, false);
-            }
-          });
-          wsChunkHandlers.set('*', (chunk, done) => {
-            if (done) {
-              try { onChunk('', true); } catch { /* ignore callback errors */ }
-              settle(order.id);
-            } else {
-              onChunk(chunk, false);
-            }
-          }); // fallback for unkeyed messages
-
-          if (returnOrderImmediately) {
-            settle(order.id);
+        let delivered = '';
+        let finished = false;
+        let timer;
+        const update = (chunk, state) => {
+          if (finished) return;
+          if (chunk) {
+            delivered += chunk;
+            onChunk(chunk, false);
           }
-        } else {
-          settle(order?.id);
-        }
+          if (!state) return;
+          request.onOrder?.(state);
+          if (!['failed', 'cancelled', 'completed'].includes(state.status)) return;
+          finished = true;
+          clearTimeout(timer);
+          wsChunkHandlers.delete(order.id);
+          if (state.stdout?.startsWith(delivered)) {
+            const missed = state.stdout.slice(delivered.length);
+            if (missed) onChunk(missed, false);
+          }
+          onChunk('', true);
+          if (state.status === 'failed') reject(new Error(state.error || state.stderr || 'Agent failed'));
+          else resolve(order.id);
+        };
+        // The process may finish before POST returns or while the socket reconnects.
+        const reconcile = async () => {
+          const detail = await getOrderDetail(order.id);
+          if (finished) return;
+          if (detail) update('', detail);
+          if (!finished) timer = setTimeout(reconcile, 2000);
+        };
+        wsChunkHandlers.set(order.id, (chunk, state) => {
+          if (state?.status === 'completed' && !delivered) {
+            clearTimeout(timer);
+            void reconcile();
+          } else update(chunk, state);
+        });
+        update('', order);
+        if (!finished) void reconcile();
+        if (returnOrderImmediately) resolve(order.id);
       } catch (err) {
         reject(new Error(`Daemon error: ${err.message}`));
       }
@@ -580,7 +589,7 @@ export async function sendAgentPrompt(request, userId, onChunk) {
   if (supabase && userId) {
     return new Promise(async (resolve, reject) => {
       try {
-        const commandPayload = { prompt, agentId, mode };
+        const commandPayload = { prompt, agentId, mode, allowedAgents };
         if (selectedModel) commandPayload.selectedModel = selectedModel;
         if (agentModels && Object.keys(agentModels).length > 0) commandPayload.agentModels = agentModels;
         const commandId = await sendCommand('AGENT_PROMPT', commandPayload, userId);
@@ -752,16 +761,20 @@ export async function cancelOrder(orderId) {
   }
 }
 
+export function hasReadyAgent(clis) {
+  return clis.some(c => c.ready && ['claude', 'codex', 'copilot', 'gemini', 'kiro'].includes(c.name));
+}
+
 /**
  * Check which system CLIs are installed (git, docker, etc)
  * @returns {Promise<Array<{ name: string, installed: boolean, version?: string }>>}
  */
 export async function checkSystemCLIs() {
   const t = getStoredToken();
-  if (!t) return [];
+  if (!t && !isLocalDaemon()) return [];
   try {
     const res = await fetch(`${getDaemonUrl()}/api/system/check-clis`, {
-      headers: { 'X-Soupz-Token': t },
+      headers: t ? { 'X-Soupz-Token': t } : {},
     });
     if (!res.ok) return [];
     const data = await res.json();
@@ -779,13 +792,13 @@ export async function checkSystemCLIs() {
  */
 export async function manageSystemCLI(name, action = 'install') {
   const t = getStoredToken();
-  if (!t) throw new Error('Not authenticated');
+  if (!t && !isLocalDaemon()) throw new Error('Not authenticated');
   try {
     const res = await fetch(`${getDaemonUrl()}/api/system/manage-cli`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Soupz-Token': t,
+        ...(t ? { 'X-Soupz-Token': t } : {}),
       },
       body: JSON.stringify({ cli: name, action }),
     });
@@ -1002,8 +1015,8 @@ export async function sendTerminalCommand(daemonUrl, token, command) {
 }
 
 export function getTerminalPageUrl(daemonUrl, token) {
-  const url = new URL('https://soupz.vercel.app/terminal');
+  const url = new URL('/terminal', window.location.origin);
   url.searchParams.set('token', token);
-  url.searchParams.set('remote', daemonUrl);
+  if (!bundledDashboard) url.searchParams.set('remote', daemonUrl);
   return url.toString();
 }

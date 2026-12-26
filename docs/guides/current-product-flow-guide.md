@@ -11,7 +11,9 @@ Purpose: complete runtime, UX, architecture, naming, and execution context in on
 
 ## 1) Current One-Command Paths
 
-### Setup (first run or dependency refresh)
+Run `npx soupz-cli` in the project and open the printed address. For phones scan the QR from `--lan` on trusted Wi-Fi or `--cloud` from anywhere.
+
+### Source checkout setup
 ```bash
 pnpm run setup
 ```

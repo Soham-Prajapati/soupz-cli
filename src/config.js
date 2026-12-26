@@ -1,95 +1,25 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, copyFileSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { join, dirname } from 'path';
-import { execFileSync, execSync } from 'child_process';
+import { execSync } from 'child_process';
+import { priority, resolveAgentBinary, tools, whichBinary } from './agents/runtime.js';
 import { parse as parseYaml } from 'yaml';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-const EXTRA_BIN_PATHS = [
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    '/usr/bin',
-    '/bin',
-    join(homedir(), 'Library/Application Support/Code/User/globalStorage/github.copilot-chat/copilotCli'),
-];
-
-function enrichedPath() {
-    const base = String(process.env.PATH || '')
-        .split(':')
-        .map((entry) => entry.trim())
-        .filter(Boolean);
-    return Array.from(new Set([...base, ...EXTRA_BIN_PATHS])).join(':');
-}
-
-function ensureFlag(args, flag, value = null) {
-    if (!Array.isArray(args)) return value == null ? [flag] : [flag, value];
-    if (args.includes(flag)) return args;
-    return value == null ? [...args, flag] : [...args, flag, value];
-}
-
-function resolveFirstBinary(candidates = []) {
-    for (const candidate of candidates) {
-        if (whichBinary(candidate)) return candidate;
-    }
-    return null;
-}
-
-function hasGhCopilot() {
-    const gh = whichBinary('gh');
-    if (!gh) return false;
-    try {
-        execFileSync(gh, ['copilot', '--version'], {
-            encoding: 'utf8',
-            env: { ...process.env, PATH: enrichedPath() },
-            stdio: ['ignore', 'ignore', 'ignore'],
-            timeout: 5_000,
-        });
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-function normalizeAgentCliDefaults(meta = {}) {
+function normalizeAgentCliDefaults(meta) {
+    if (!Object.hasOwn(tools, meta.id) || meta.id === 'ollama') return meta;
+    // Seeded copies survive upgrades. Use the shipped CLI protocol without rewriting user files.
+    const raw = readFileSync(join(DEFAULTS_DIR, meta.id + '.md'), 'utf8');
+    const current = parseYaml(raw.split('---')[1]);
     const normalized = { ...meta };
-
-    if (normalized.id === 'gemini') {
-        let args = Array.isArray(normalized.build_args) ? [...normalized.build_args] : [];
-        if (!args.includes('-p') && !args.includes('--prompt')) {
-            args = ['-p', '{prompt}', ...args];
-        }
-        args = ensureFlag(args, '--output-format', 'stream-json');
-        args = ensureFlag(args, '--yolo');
-        normalized.build_args = args;
+    for (const key of ['binary', 'auth_command', 'logout_command', 'status_command', 'build_args', 'output_format', 'description']) {
+        normalized[key] = current[key];
     }
-
-    if (normalized.id === 'copilot') {
-        const standaloneCopilot = resolveFirstBinary(['copilot']);
-        if (standaloneCopilot) {
-            normalized.binary = 'copilot';
-            normalized.build_args = ['--allow-all-tools', '--allow-all-paths', '-p', '{prompt}'];
-        } else if (normalized.binary === 'gh') {
-            const args = Array.isArray(normalized.build_args) ? [...normalized.build_args] : [];
-            normalized.build_args = args[0] === 'copilot' ? args : ['copilot', ...args];
-        }
-    }
-
-    if (normalized.id === 'codex') {
-        const standaloneCodex = resolveFirstBinary(['codex', 'codex-cli', 'openai-codex']);
-        if (standaloneCodex) {
-            normalized.binary = standaloneCodex;
-            normalized.build_args = [
-                'exec',
-                '--dangerously-bypass-approvals-and-sandbox',
-                '--skip-git-repo-check',
-                '{prompt}',
-            ];
-        }
-    }
-
+    delete normalized.free_model;
+    delete normalized.available_models;
     return normalized;
 }
 
@@ -195,23 +125,13 @@ export function loadAgentDefinition(filePath) {
     let agentAvailable = false;
     if (isAgentWrapper) {
         if (meta.uses_tool === 'auto') {
-            // Available if any headless tool is installed — check all supported providers
-            agentAvailable = !!whichBinary('gemini') || !!whichBinary('gh') || !!whichBinary('claude')
-                || !!whichBinary('kiro') || !!whichBinary('aider') || !!process.env.OPENAI_API_KEY
-                || !!process.env.ANTHROPIC_API_KEY || !!process.env.GROQ_API_KEY
-                || !!process.env.OPENROUTER_API_KEY || !!process.env.GEMINI_API_KEY;
+            agentAvailable = priority.some(resolveAgentBinary);
         } else {
             agentAvailable = !!whichBinary(meta.uses_tool);
         }
     }
-    if (meta.id === 'kiro' && Array.isArray(meta.build_args) && (meta.build_args.includes('--prompt') || meta.build_args.length === 1)) {
-        meta.build_args = ['chat', '{prompt}'];
-    }
-
     const binaryPath = isAgentWrapper ? null : whichBinary(meta.binary);
-    const binaryAvailable = meta.id === 'copilot' && meta.binary === 'gh'
-        ? hasGhCopilot()
-        : !!binaryPath;
+    const binaryAvailable = !!binaryPath;
 
     return {
         ...meta,
@@ -252,16 +172,6 @@ export function loadAllAgents() {
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
-function whichBinary(name) {
-    if (!name) return null;
-    try {
-        const env = { ...process.env, PATH: enrichedPath() };
-        return execSync(`command -v "${name}" 2>/dev/null`, { encoding: 'utf8', env }).trim();
-    } catch {
-        return null;
-    }
-}
-
 export function isProcessRunning(name) {
     try {
         const result = execSync(`pgrep -f "${name}" 2>/dev/null`, { encoding: 'utf8' });
