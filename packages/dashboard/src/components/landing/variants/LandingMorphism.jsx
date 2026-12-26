@@ -136,7 +136,7 @@ const STYLES = `
 `;
 
 export const NPM_PACKAGE_URL = 'https://www.npmjs.com/package/soupz-cli';
-export const GITHUB_REPOSITORY_URL = 'https://github.com/soupz/cli';
+export const GITHUB_REPOSITORY_URL = 'https://github.com/Soham-Prajapati/soupz-cli';
 export const PUBLIC_RELEASE = import.meta.env.VITE_PUBLIC_RELEASE === 'true';
 
 function BackgroundElements() {
