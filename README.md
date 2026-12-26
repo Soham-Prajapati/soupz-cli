@@ -110,6 +110,7 @@ Runtime data is written under `~/.soupz-cli/`. Older `~/.soupz-agents/` data is 
 ## Privacy and security boundaries
 
 - The daemon binds to loopback by default. LAN access is an explicit `SOUPZ_BIND_HOST=0.0.0.0` choice; use it only on a network you trust.
+- Tunnel traffic always needs a pairing code or token. `--cloud` and `/tunnel` use a separate port that is never treated as local. If you run your own tunnel (ngrok, cloudflared, Tailscale Funnel), point it at the `tunnelPort` shown by `curl http://localhost:7533/api/system/pairing-config`, not at the main port: a proxy that hides its forwarding headers there would look like local use.
 - Direct browser-to-daemon sessions keep transport on the selected local network path. Remote relay sessions can write commands and responses, including prompt or file text, to the configured Supabase tables in transit. That relay is not end-to-end encrypted.
 - Every invoked provider CLI sends prompts and context according to that provider's behavior and terms. Soupz cannot make an external provider local.
 - Pairing codes are short-lived credentials. Treat the code and resulting session token as secrets.

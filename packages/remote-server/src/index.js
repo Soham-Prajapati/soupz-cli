@@ -1,6 +1,7 @@
 // index.js — lean entry point: CORS, system routes, WebSocket, server bootstrap
 
 import { execSync, spawn, spawnSync } from 'child_process';
+import { once } from 'events';
 import { dirname, extname, join, resolve } from 'path';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'fs/promises';
 import { existsSync } from 'fs';
@@ -12,6 +13,7 @@ import { discoverAllModels, categorizeModels, clearModelCache } from './model-di
 import {
     app,
     server,
+    tunnelServer,
     wss,
     ctx,
     supabase,
@@ -34,6 +36,7 @@ import {
     getLocalIPs,
     getConnections,
     isValidSession,
+    isLocalRequest,
     requireAuth,
     broadcastOrderUpdate,
     broadcast,
@@ -60,7 +63,7 @@ import {
     TERMINAL_SESSION_EXPIRY_MS,
 } from './shared.js';
 
-import { startCodeAutoRefresh, getCurrentCode, getCurrentPairingSnapshot, validatePairingCode } from './pairing.js';
+import { startCodeAutoRefresh, getCurrentCode, getCurrentPairingSnapshot, tryPairingCode } from './pairing.js';
 import { startSingleAgentOrder } from './orders.js';
 import { startDeepOrchestratedOrder } from './deep-mode.js';
 import { startFileWatcher, stopFileWatcher, buildFileTree } from './filesystem.js';
@@ -78,6 +81,9 @@ _orderStarters.deep = startDeepOrchestratedOrder;
 
 // PUBLIC: Health check (no auth needed — useful for discovery)
 app.get('/health', (req, res) => {
+    if (!isLocalRequest(req) && !isValidSession(req.headers['x-soupz-token'] || req.query.token)) {
+        return res.json({ authenticated: false });
+    }
     res.json({ ...getSystemHealth(), authenticated: false, port: ctx.activePort, lanIPs: getLocalIPs(), hostname: os.hostname() });
 });
 
@@ -302,8 +308,8 @@ app.post('/api/system/manage-cli', requireAuth, (req, res) => {
     });
 });
 
-// PUBLIC: List available CLI agents with detailed status
-app.get('/api/agents', (req, res) => {
+// AUTHENTICATED: List available CLI agents with detailed status
+app.get('/api/agents', requireAuth, (req, res) => {
     const installs = {
         gemini: isAgentInstalled('gemini'),
         codex: isAgentInstalled('codex'),
@@ -402,7 +408,7 @@ app.post('/api/models/refresh', requireAuth, async (req, res) => {
 });
 
 // PUBLIC: Classify a prompt using deterministic transparent routing logic.
-app.post('/api/classify', async (req, res) => {
+app.post('/api/classify', (req, res) => {
     const { prompt, availableAgents = [] } = req.body || {};
     if (!prompt) return res.status(400).json({ error: 'Missing prompt' });
 
@@ -688,12 +694,16 @@ app.post('/api/terminal/exec', (req, res) => {
 
 // POST /command — unified command endpoint for web IDE (no auth for local browser)
 app.post('/command', (req, res) => {
-    const clientIP = req.ip || req.connection?.remoteAddress;
-    const isLocal = clientIP === '127.0.0.1' || clientIP === '::1' || clientIP === '::ffff:127.0.0.1';
-    if (!isLocal) return res.status(403).json({ error: 'Remote access requires authentication via /pair' });
+    if (!isLocalRequest(req)) return res.status(403).json({ error: 'Command relay is local-only' });
 
     res.json({ ok: true, commandId: req.body.id || crypto.randomUUID() });
     // Commands are handled asynchronously and results pushed via WebSocket
+});
+
+// Express's default errors (including malformed JSON) expose local file paths.
+app.use((err, req, res, next) => {
+    if (res.headersSent || isLocalRequest(req)) return next(err);
+    res.status(err.status || 500).json({ error: 'Request failed' });
 });
 
 // ─── WebSocket handler ────────────────────────────────────────────────────────
@@ -702,8 +712,8 @@ wss.on('connection', (ws, req) => {
     let wsAuthenticated = false;
     let wsToken = null;
 
-    const clientIP = req.socket?.remoteAddress;
-    const isLocal = clientIP === '127.0.0.1' || clientIP === '::1' || clientIP === '::ffff:127.0.0.1';
+    const isLocal = isLocalRequest(req);
+    const clientIP = isLocal ? 'local' : req.socket.remoteAddress;
 
     const ipCount = (wsConnectionsPerIp.get(clientIP) || 0) + 1;
     if (ipCount > 20) {
@@ -716,6 +726,7 @@ wss.on('connection', (ws, req) => {
     ws._messageCountResetTimer = setInterval(() => { ws._messageCount = 0; }, 1000);
 
     ws.on('close', () => {
+        clearTimeout(authTimeout);
         const c = wsConnectionsPerIp.get(clientIP) || 1;
         if (c <= 1) wsConnectionsPerIp.delete(clientIP);
         else wsConnectionsPerIp.set(clientIP, c - 1);
@@ -785,7 +796,11 @@ wss.on('connection', (ws, req) => {
                     }
 
                     if (msg.code) {
-                        const token = validatePairingCode(msg.code.toString().trim());
+                        const { token, limited } = tryPairingCode(req, msg.code);
+                        if (limited) {
+                            ws.send(JSON.stringify({ type: 'auth_failed', message: 'Too many pairing attempts' }));
+                            return;
+                        }
                         if (token) {
                             wsAuthenticated = true;
                             wsToken = token;
@@ -1444,7 +1459,8 @@ function stopServer() {
     }
 
     return new Promise((resolve) => {
-        if (!server.listening) {
+        const listeners = [server, tunnelServer].filter(listener => listener.listening);
+        if (!listeners.length) {
             resolve();
             return;
         }
@@ -1459,16 +1475,16 @@ function stopServer() {
         };
 
         // Upgraded WebSocket sockets hold the server open indefinitely. Drop
-        // them before closing. (We deliberately do not call wss.close() — the
-        // WebSocketServer is attached to this shared http server and closing it
-        // would permanently detach the upgrade handler.)
+        // them before closing both listeners. Keep wss reusable on restart.
         for (const client of wss.clients) {
             try { client.terminate(); } catch { /* already gone */ }
         }
 
-        server.close(done);
-        // Idle keep-alive sockets would otherwise keep close() pending.
-        server.closeAllConnections?.();
+        let pending = listeners.length;
+        for (const listener of listeners) {
+            listener.close(() => { if (--pending === 0) done(); });
+            listener.closeAllConnections?.();
+        }
 
         // Shutdown must never hang a caller, even if a socket refuses to die.
         guard = setTimeout(done, 5000);
@@ -1478,7 +1494,6 @@ function stopServer() {
 
 export function startRemoteServer(port = DEFAULT_PORT, opts = {}) {
     ctx.silentMode = !!opts.silent;
-    ctx.activePort = port;
     ctx.webappBaseUrl = opts.webapp || process.env.SOUPZ_APP_URL || ctx.webappBaseUrl;
     return new Promise((resolve, reject) => {
         // Bind to loopback by default. This daemon exposes shell and filesystem
@@ -1491,6 +1506,7 @@ export function startRemoteServer(port = DEFAULT_PORT, opts = {}) {
         // `server` is a module-level singleton, so an `.on('error')` added per
         // call would accumulate across repeated start/stop cycles.
         const onListenError = (err) => {
+            server.removeListener('listening', onListening);
             if (err.code === 'EADDRINUSE') {
                 resolve(null);
             } else {
@@ -1499,8 +1515,22 @@ export function startRemoteServer(port = DEFAULT_PORT, opts = {}) {
         };
         server.once('error', onListenError);
 
-        server.listen(port, bindHost, async () => {
+        const onListening = async () => {
             server.removeListener('error', onListenError);
+            port = server.address().port;
+            ctx.activePort = port;
+            let tunnelPort;
+            try {
+                tunnelServer.listen(0, '127.0.0.1');
+                await once(tunnelServer, 'listening');
+                tunnelPort = tunnelServer.address().port;
+                // Publish the public URL before registering the first pairing code.
+                await opts.startTunnel?.(tunnelPort);
+            } catch (err) {
+                await stopServer();
+                reject(err);
+                return;
+            }
             const localIPs = getLocalIPs();
             await startCodeAutoRefresh();
             startRuntimeServices();
@@ -1527,7 +1557,7 @@ export function startRemoteServer(port = DEFAULT_PORT, opts = {}) {
             }
 
             const handle = {
-                server, wss, port, localIPs,
+                server, wss, port, tunnelPort, localIPs,
                 getCode: getCurrentPairingSnapshot,
                 getConnections,
                 onCodeRefresh: (cb) => { ctx.codeRefreshCallback = cb; },
@@ -1535,7 +1565,8 @@ export function startRemoteServer(port = DEFAULT_PORT, opts = {}) {
                 stop: stopServer,
             };
             resolve(handle);
-        });
+        };
+        server.listen(port, bindHost, onListening);
     });
 }
 

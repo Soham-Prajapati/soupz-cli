@@ -142,12 +142,12 @@ async function startDaemon(options) {
 
     
     let pinggyTunnelProc;
-    if (options.cloud) {
+    async function startPinggy(tunnelPort) {
         console.log(chalk.dim('  🌍 Starting Pinggy tunnel...'));
         const { spawn } = await import('child_process');
         pinggyTunnelProc = spawn('ssh', [
             '-p', '443',
-            `-R0:localhost:${DAEMON_PORT}`,
+            `-R0:127.0.0.1:${tunnelPort}`,
             '-o', 'StrictHostKeyChecking=no',
             '-o', 'ServerAliveInterval=30',
             'a.pinggy.io'
@@ -155,7 +155,15 @@ async function startDaemon(options) {
             stdio: ['ignore', 'pipe', 'pipe']
         });
         
-        await new Promise((resolve) => {
+        const stopPinggy = () => pinggyTunnelProc.kill();
+        process.once('exit', stopPinggy);
+        pinggyTunnelProc.once('close', () => {
+            process.off('exit', stopPinggy);
+            delete process.env.SOUPZ_TUNNEL_URL;
+        });
+        await new Promise((resolve, reject) => {
+            pinggyTunnelProc.once('error', reject);
+            pinggyTunnelProc.once('close', () => reject(new Error('Pinggy closed before providing a URL')));
             const onData = (buf) => {
                 const text = buf.toString();
                 const match = text.match(/https:\/\/[a-z0-9-.]+\.pinggy-free\.link/i);
@@ -180,9 +188,13 @@ async function startDaemon(options) {
         process.exit(1);
     }
 
-    const serverInfo = await startRemoteServer(DAEMON_PORT, { silent: true, webapp: WEBAPP_URL });
+    const serverInfo = await startRemoteServer(DAEMON_PORT, {
+        silent: true, webapp: WEBAPP_URL,
+        startTunnel: options.cloud ? startPinggy : undefined,
+    });
 
     if (!serverInfo) {
+        if (options.cloud) console.log(chalk.yellow('  Tunnel skipped. Run /tunnel in the session that owns the daemon.'));
         // Port already in use — daemon already running
         console.log(chalk.yellow(`  ⚡ Web daemon is already running in the background (port ${DAEMON_PORT})`));
         console.log(chalk.dim(`  Open ${WEBAPP_URL} to connect remotely.\n`));
@@ -331,6 +343,11 @@ async function startDaemon(options) {
         memoryPool 
     });
     if (options.yolo || options.dangerouslySkipPermissions) session.yolo = true;
+    session._cloudKitchen = serverInfo;
+    if (pinggyTunnelProc && process.env.SOUPZ_TUNNEL_URL) {
+        session._tunnel = { proc: pinggyTunnelProc, url: process.env.SOUPZ_TUNNEL_URL };
+        pinggyTunnelProc.once('close', () => { session._tunnel = null; });
+    }
     
     // Give a visual separation before the REPL starts
     console.log(chalk.dim('  ──────────────────────────────────────────'));
