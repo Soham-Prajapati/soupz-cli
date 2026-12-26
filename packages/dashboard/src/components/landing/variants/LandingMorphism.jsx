@@ -233,7 +233,7 @@ function CopyBtn({ text }) {
 }
 
 const createTerminalLines = (publicRelease) => [
-  { d: 0,    t: 'cmd',  text: publicRelease ? '$ npx soupz-cli' : '$ npm run dev' },
+  { d: 0,    t: 'cmd',  text: publicRelease ? '$ npx soupz-cli --cloud' : '$ npm run dev' },
   { d: 600,  t: 'out',  text: 'Starting agent server...' },
   { d: 1100, t: 'out',  text: 'Tunnel established' },
   { d: 1600, t: 'pair', text: '4 7 B - 2 9 X - 1 K 5' },
@@ -418,7 +418,7 @@ export default function LandingMorphism({ navigate }) {
               Documentation
             </button>
             <button
-              onClick={() => navigate?.('/dashboard')}
+              onClick={() => navigate?.('/connect')}
               className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white text-black hover:scale-105 active:scale-95 text-sm font-semibold transition-transform"
             >
               Get Started
@@ -456,6 +456,7 @@ export default function LandingMorphism({ navigate }) {
 
           <Reveal delay={450}>
             <ReleaseActions />
+            {PUBLIC_RELEASE && <p className="mt-4 text-text-sec">Run in your project folder, then open the address printed in your terminal.</p>}
           </Reveal>
         </div>
       </section>

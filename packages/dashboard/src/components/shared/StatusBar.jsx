@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { getAgentById, CLI_AGENTS } from '../../lib/agents';
-import { checkAgentAvailability, fetchBranches, getWSState } from '../../lib/daemon';
+import { checkAgentAvailability, fetchBranches } from '../../lib/daemon';
 
 const STORAGE_KEY = 'soupz_chat_history';
 const USAGE_KEY   = 'soupz_agent_usage';
@@ -57,11 +57,9 @@ export default function StatusBar({
   const [agentPopupOpen, setAgentPopupOpen] = useState(false);
   const [notifPopupOpen, setNotifPopupOpen] = useState(false);
   const [availability, setAvailability] = useState({});
-  const [gitBranch, setGitBranch] = useState('main');
-  const [wsState, setWsState] = useState('disconnected');
+  const [gitBranch, setGitBranch] = useState('');
   const popupRef = useRef(null);
   const notifRef = useRef(null);
-  const wsCheckIntervalRef = useRef(null);
 
   const messages  = useMemo(() => readJSON(STORAGE_KEY, []), [agentPopupOpen]);
   const usage     = useMemo(() => readJSON(USAGE_KEY, {}), [agentPopupOpen]);
@@ -83,21 +81,10 @@ export default function StatusBar({
       });
       // Fetch current git branch
       fetchBranches(rootPath).then(data => {
-        if (data?.current) setGitBranch(data.current);
-        else if (data?.branch) setGitBranch(data.branch);
+        setGitBranch(data?.current || data?.branch || 'No branch');
       }).catch(() => {});
     }
-  }, [workspaceOnline, daemon, rootPath]);
-
-  // Monitor WebSocket connection state
-  useEffect(() => {
-    const updateWSState = () => setWsState(getWSState());
-    updateWSState();
-    wsCheckIntervalRef.current = setInterval(updateWSState, 500);
-    return () => {
-      if (wsCheckIntervalRef.current) clearInterval(wsCheckIntervalRef.current);
-    };
-  }, []);
+  }, [workspaceOnline, rootPath]);
 
   // Close popups on outside click
   useEffect(() => {
@@ -128,21 +115,11 @@ export default function StatusBar({
     <div className={cn('h-[22px] flex items-center shrink-0 select-none z-20', barBg, textColor)}>
       {/* ── LEFT SIDE ────────────────────────────────────────────── */}
       <div className="flex items-center">
-        {/* Connection status with WebSocket indicator */}
-        <StatusItem title={
-          wsState === 'connected' ? `Connected: ${machine || 'local'}` :
-          wsState === 'connecting' ? 'Reconnecting...' :
-          'Not connected to workspace'
-        }>
-          {wsState === 'connected' ? (
+        <StatusItem title={workspaceOnline ? `Connected: ${machine || 'local'}` : 'Not connected to workspace'}>
+          {workspaceOnline ? (
             <>
               <Circle size={8} className="fill-success text-success" />
               <span className="hidden sm:inline">{machine || 'Connected'}</span>
-            </>
-          ) : wsState === 'connecting' ? (
-            <>
-              <Circle size={8} className="fill-warning text-warning animate-pulse" />
-              <span className="hidden sm:inline">Reconnecting</span>
             </>
           ) : (
             <>

@@ -58,7 +58,9 @@ async function ensureModel(onProgress) {
   _loading = true;
 
   try {
-    const { KokoroTTS } = await import('kokoro-js');
+    const { KokoroTTS } = import.meta.env.MODE === 'daemon'
+      ? await import('./sandboxSpeech.js')
+      : await import('kokoro-js');
     _model = await KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-ONNX', {
       dtype: 'q8',
       progress_callback: (info) => {

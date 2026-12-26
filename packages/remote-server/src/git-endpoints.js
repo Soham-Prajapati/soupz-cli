@@ -39,11 +39,12 @@ function normalizePorcelainPath(path = '') {
 app.get('/api/git/branch', requireAuth, (req, res) => {
     const cwd = resolveWorkingDir(req.query.cwd || req.query.root);
     try {
-        const current = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, encoding: 'utf8', timeout: 3000 }).trim();
-        const raw = execFileSync('git', ['branch', '--list'], { cwd, encoding: 'utf8', timeout: 3000 }).trim();
-        const branches = raw.split('\n').map(b => b.replace(/^\*?\s*/, '').trim()).filter(Boolean);
-        res.json({ current, branches });
+        const options = { cwd, encoding: 'utf8', timeout: 3000, stdio: 'pipe' };
+        const current = execFileSync('git', ['branch', '--show-current'], options).trim();
+        const raw = execFileSync('git', ['branch', '--format=%(refname:short)'], options).trim();
+        res.json({ current, branches: raw.split('\n').filter(Boolean) });
     } catch (err) {
+        if (/not a git repository/i.test(err.stderr)) return res.json({ current: null, branches: [] });
         res.status(500).json({ error: err.message });
     }
 });
@@ -89,7 +90,7 @@ function parseGithubUrl(url) {
 app.get('/api/changes', requireAuth, (req, res) => {
     const cwd = resolveWorkingDir(req.query.root || req.query.cwd);
     try {
-        const out = execFileSync('git', ['status', '--porcelain'], { cwd, timeout: 4000 }).toString();
+        const out = execFileSync('git', ['status', '--porcelain'], { cwd, stdio: 'pipe', timeout: 4000 }).toString();
         const lines = out.split('\n').map((l) => l.trimEnd()).filter(Boolean);
         const staged = new Map();
         const unstaged = new Map();
@@ -140,6 +141,9 @@ app.get('/api/changes', requireAuth, (req, res) => {
             porcelain,
         });
     } catch (err) {
+        if (/not a git repository/i.test(err.stderr)) {
+            return res.json({ staged: [], unstaged: [], files: [], branch: '', porcelain: [] });
+        }
         res.status(500).json({ error: err.message });
     }
 });
@@ -253,13 +257,16 @@ app.get('/api/git/log', requireAuth, (req, res) => {
     const cwd = resolveWorkingDir(req.query.cwd || req.query.root);
     const limit = Math.min(parseInt(req.query.limit) || 20, 100);
     try {
-        const raw = execFileSync('git', ['log', '--oneline', '--format=%H|||%s|||%an|||%ai', `-${limit}`], { cwd, encoding: 'utf8', timeout: 10000 }).trim();
+        const raw = execFileSync('git', ['log', '--oneline', '--format=%H|||%s|||%an|||%ai', `-${limit}`], { cwd, stdio: 'pipe', encoding: 'utf8', timeout: 10000 }).trim();
         const commits = raw ? raw.split('\n').map(line => {
             const [hash, message, author, date] = line.split('|||');
             return { hash, message, author, date };
         }) : [];
         res.json({ commits });
-    } catch (err) { res.status(500).json({ error: err.message }); }
+    } catch (err) {
+        if (/not a git repository|does not have any commits/i.test(err.stderr)) return res.json({ commits: [] });
+        res.status(500).json({ error: err.message });
+    }
 });
 
 // GET /api/git/mirror/manifest — Fetch repository tree from GitHub (Fallback Mode)

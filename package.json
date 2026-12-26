@@ -15,6 +15,7 @@
         "defaults/",
         "packages/remote-server/package.json",
         "packages/remote-server/src/",
+        "packages/dashboard/build/",
         "README.md",
         "LICENSE"
     ],
@@ -22,6 +23,8 @@
         "setup": "node --max-old-space-size=4096 scripts/setup.js",
         "start": "node --max-old-space-size=4096 bin/soupz.js",
         "dev": "node --max-old-space-size=4096 bin/soupz.js",
+        "build:dashboard": "npm run build --workspace packages/dashboard -- --mode daemon",
+        "prepack": "npm run build:dashboard",
         "dev:web": "node --max-old-space-size=4096 scripts/dev-web-stack.js",
         "dev:web:pnpm": "SOUPZ_PM=pnpm node --max-old-space-size=4096 scripts/dev-web-stack.js",
         "dev:web:npm": "SOUPZ_PM=npm node --max-old-space-size=4096 scripts/dev-web-stack.js",

@@ -12,13 +12,15 @@ describe('Pairing Flow Contract', () => {
     expect(connectPage).toContain('code.length === 9');
   });
 
-  it('builds hosted pairing URL on /code route in daemon', () => {
+  it('builds pairing URL on /code route in daemon', () => {
     const pairing = readSource('packages/remote-server/src/pairing.js');
     expect(pairing).toContain('return `${base}/code?${params.toString()}`');
   });
 
-  it('prints /code URL from CLI bootstrap output', () => {
+  it('opens localhost independently of optional phone pairing', () => {
     const cli = readSource('bin/soupz.js');
-    expect(cli).toContain('/code?code=${pairing.code}');
+    expect(cli).toContain('http://localhost:${serverInfo.port}');
+    expect(cli).toContain('options.lan || options.cloud');
+    expect(cli).not.toContain('soupz.vercel.app');
   });
 });

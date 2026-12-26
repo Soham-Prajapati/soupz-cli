@@ -7,7 +7,7 @@ export const DOCS_DATA = [
         title: "Overview",
         content: `# What is Soupz?
 
-Soupz is a hosted web IDE that bridges your laptop to the browser. Think of it as your intelligent, accessible-anywhere coding assistant. Whether you are on your phone, tablet, or another PC, Soupz connects directly to your local workspace.
+Soupz is a web IDE served by your local CLI that bridges your laptop to the browser. Think of it as your intelligent, accessible-anywhere coding assistant. Whether you are on your phone, tablet, or another PC, Soupz connects directly to your local workspace.
 
 ## Key Benefits
 - **Work anywhere**: Code from your phone while moving, or seamlessly share sessions across devices.
@@ -30,8 +30,8 @@ Get up and running with Soupz in less than a minute.
 npx soupz-cli
 \`\`\`
 
-4. You'll receive a 9-character code or a QR code.
-5. Go to soupz.vercel.app and enter the code to pair your device. You're ready to code!`
+4. Open the address printed in your terminal. The laptop signs in automatically.
+5. For your phone, start with \`npx soupz-cli --lan\` on trusted Wi-Fi (unencrypted) or \`npx soupz-cli --cloud\` from anywhere. Scan the terminal QR within five minutes. Reloading keeps your session.`
       },
       {
         id: "installation",

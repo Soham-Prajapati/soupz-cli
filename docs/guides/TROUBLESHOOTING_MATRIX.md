@@ -67,6 +67,6 @@ This matrix provides specific remediation steps for common issues encountered wh
 ## 📡 Remote Connectivity (Pairing)
 | Issue | Symptom | Remediation |
 |---|---|---|
-| **Tunnel Creation Failed** | Code generated, but UI says `Unreachable` | Ensure `SOUPZ_ENABLE_FREE_TUNNELS=1`. Check if your network/firewall blocks SSH-based tunnels. |
+| **Tunnel Creation Failed** | Code generated, but UI says `Unreachable` | Use `npx soupz-cli --cloud`. Check if your network/firewall blocks SSH-based tunnels. |
 | **OTP Mismatch** | `Invalid code` | Codes rotate every few minutes. Ensure you are using the *current* code from the CLI output. |
-| **Supabase Relay Lag** | Messages take seconds to appear | Check your internet connection or switch to the direct local URL (`localhost:7534`) if you are on the same machine. |
+| **Supabase Relay Lag** | Messages take seconds to appear | Check your internet connection or switch to the direct local URL (`localhost:7533`) if you are on the same machine. |

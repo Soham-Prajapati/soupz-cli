@@ -23,7 +23,6 @@ import { fileURLToPath } from 'url';
 
 const PACKAGE_JSON_PATH = fileURLToPath(new URL('../package.json', import.meta.url));
 const VERSION = JSON.parse(readFileSync(PACKAGE_JSON_PATH, 'utf8')).version;
-const WEBAPP_URL = process.env.SOUPZ_APP_URL || 'https://soupz.vercel.app';
 
 
 // Auto-import agents on startup (silent)
@@ -43,6 +42,7 @@ const cli = meow(`
       ask         Send a single prompt to the default agent
 
     Options
+      --lan                         Allow paired phones on trusted Wi-Fi (unencrypted)
       --cloud, -c                   Start a Pinggy tunnel for internet access
       --port, -p <port>             Override the default local daemon port (7533)
       --yolo                        Skip interactive confirmations (dangerously skip permissions)
@@ -55,6 +55,7 @@ const cli = meow(`
     importMeta: import.meta,
     version: `soupz-cli v${VERSION}`,
     flags: {
+        lan: { type: 'boolean' },
         cloud: { type: 'boolean', shortFlag: 'c' },
         port: { type: 'string', shortFlag: 'p' },
         yolo: { type: 'boolean' },
@@ -136,6 +137,7 @@ await startDaemon(options);
 
 async function startDaemon(options) {
     ensureDirectories();
+    process.env.SOUPZ_REMOTE_PORT = String(DAEMON_PORT);
 
     const header = chalk.hex('#6C63FF').bold('Soupz CLI daemon') + chalk.dim(` v${VERSION}`);
     console.log(`\n  ${header}\n`);
@@ -188,8 +190,11 @@ async function startDaemon(options) {
         process.exit(1);
     }
 
+    if (options.lan || process.env.SOUPZ_BIND_HOST === '0.0.0.0') {
+        console.log('  Warning: LAN traffic is not encrypted. Use only on a trusted network.');
+    }
     const serverInfo = await startRemoteServer(DAEMON_PORT, {
-        silent: true, webapp: WEBAPP_URL,
+        silent: true, lan: options.lan,
         startTunnel: options.cloud ? startPinggy : undefined,
     });
 
@@ -197,13 +202,23 @@ async function startDaemon(options) {
         if (options.cloud) console.log(chalk.yellow('  Tunnel skipped. Run /tunnel in the session that owns the daemon.'));
         // Port already in use — daemon already running
         console.log(chalk.yellow(`  ⚡ Web daemon is already running in the background (port ${DAEMON_PORT})`));
-        console.log(chalk.dim(`  Open ${WEBAPP_URL} to connect remotely.\n`));
+        console.log(chalk.dim(`  Open http://localhost:${DAEMON_PORT} or use --port to start a separate workspace.\n`));
         // Do NOT exit here! We still want to launch the interactive REPL.
     } else {
-        const QRCode = (await import('qrcode')).default;
+        const localUrl = `http://localhost:${serverInfo.port}`;
+        const webapp = process.env.SOUPZ_APP_URL?.replace(/\/+$/, '');
+        const browserUrl = webapp ? `${webapp}/dashboard?remote=${encodeURIComponent(localUrl)}` : localUrl;
+        console.log(`  ${chalk.bold('Dashboard:')} ${chalk.cyan(browserUrl)}`);
+        if (!options.lan && !options.cloud) {
+            console.log('  Phone access: use --lan on trusted Wi-Fi or --cloud from anywhere.');
+        } else if (!serverInfo.getCode().remoteBaseUrl) {
+            console.log('  No network address found. Connect to Wi-Fi and restart with --lan.');
+        }
 
         async function printPairingBlock(pairing) {
-            const connectUrl = pairing.connectUrl || `${WEBAPP_URL}/code?code=${pairing.code}`;
+            if (!pairing.remoteBaseUrl) return null;
+            const QRCode = (await import('qrcode')).default;
+            const connectUrl = pairing.connectUrl;
             const tunnelUrl = process.env.SOUPZ_TUNNEL_URL || process.env.SOUPZ_TUNNEL_URLS || '';
 
             // Generate ASCII QR code for terminal
@@ -212,7 +227,7 @@ async function startDaemon(options) {
                 qrAscii = await QRCode.toString(connectUrl, { type: 'terminal', small: true, errorCorrectionLevel: 'L' });
             } catch { /* QR generation failed, skip */ }
 
-            console.log(`  ${chalk.bold('Status:')}   ${chalk.green('● Online')}  ${chalk.dim(`localhost:${DAEMON_PORT}`)}`);
+            console.log(`  ${chalk.bold('Status:')}   ${chalk.green('● Online')}  ${chalk.dim(`localhost:${serverInfo.port}`)}`);
             console.log(`  ${chalk.bold('Code:')}     ${chalk.hex('#F59E0B').bold(pairing.code)}  ${chalk.dim(`(expires in ${pairing.expiresIn}s)`)}`);
             console.log(`  ${chalk.bold('Connect:')}  ${chalk.cyan(connectUrl)}\n`);
 
@@ -252,24 +267,21 @@ async function startDaemon(options) {
             return null;
         }
 
-        const pairing = serverInfo.getCode();
-        let activeCountdown = await printPairingBlock(pairing);
+        let activeCountdown = (options.lan || options.cloud) ? await printPairingBlock(serverInfo.getCode()) : null;
 
         if (options.open) console.log(chalk.dim('\n  Opening browser...'));
         console.log(chalk.dim('  Press Ctrl+C to stop.\n'));
 
-        // Open browser to the connect page
-        const connectUrl = pairing.connectUrl || `${WEBAPP_URL}/code?code=${pairing.code}`;
-        const autoConnectUrl = connectUrl.includes('?') ? `${connectUrl}&auto=1` : `${connectUrl}?auto=1`;
-        const { exec } = await import('child_process');
+        // Opening the laptop must not consume the phone's single-use code.
         if (options.open) {
-            if (process.platform === 'darwin') exec(`open "${autoConnectUrl}"`);
-            else if (process.platform === 'linux') exec(`xdg-open "${autoConnectUrl}"`);
-            else if (process.platform === 'win32') exec(`start "${autoConnectUrl}"`);
+            const { execFile } = await import('child_process');
+            if (process.platform === 'darwin') execFile('open', [browserUrl]);
+            else if (process.platform === 'linux') execFile('xdg-open', [browserUrl]);
+            else if (process.platform === 'win32') execFile('rundll32.exe', ['url.dll,FileProtocolHandler', browserUrl]);
         }
 
         // Handle refresh — show updated code with new QR
-        serverInfo.onCodeRefresh?.(async (newPairing) => {
+        if (options.lan || options.cloud) serverInfo.onCodeRefresh?.(async (newPairing) => {
             if (activeCountdown) clearInterval(activeCountdown);
             console.log(chalk.dim('\n\n  --- Code refreshed ---\n'));
             activeCountdown = await printPairingBlock(newPairing);

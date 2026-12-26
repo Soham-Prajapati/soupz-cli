@@ -73,7 +73,7 @@ export function createPairingCode(force = false) {
 
     // Register in Supabase for remote pairing if available
     if (supabase) {
-        const connectTargets = Array.from(new Set([...getLocalIPs(), ...getTunnelBaseUrls()]));
+        const connectTargets = [...getTunnelBaseUrls(), ...ctx.lanOrigins];
         // Cleanup expired codes in DB
         supabase.from('soupz_pairing').delete().lt('expires_at', new Date().toISOString())
             .then(({ error }) => { if (error) console.error(`[supabase] cleanup failed: ${error.message}`); })
@@ -119,30 +119,11 @@ const formatted = `${code.slice(0, 3)}-${code.slice(3, 6)}-${code.slice(6, 9)}`;
 return { code, formatted, expiresAt, expiresIn: Math.round(PAIRING_CODE_EXPIRY_MS / 1000) };
 }
 
-function normalizeRemoteBase(target, port) {
-    if (!target) return null;
-    const trimmed = target.toString().trim().replace(/\/$/, '');
-    if (!trimmed) return null;
-    if (/^https?:\/\//i.test(trimmed)) return trimmed;
-    if (trimmed.includes('://')) return trimmed;
-    if (trimmed.includes(':')) return `http://${trimmed}`;
-    return `http://${trimmed}:${port}`;
-}
-
-function pickPreferredRemoteBase(connectTargets, port) {
-    if (!Array.isArray(connectTargets) || connectTargets.length === 0) return null;
-    const normalized = connectTargets
-        .map((target) => normalizeRemoteBase(target, port))
-        .filter(Boolean);
-    if (!normalized.length) return null;
-    const httpsTarget = normalized.find((url) => url.startsWith('https://'));
-    return (httpsTarget || normalized[0]).replace(/\/$/, '');
-}
-
 function buildConnectUrl(pairingCode, remoteBaseUrl) {
-    const base = ctx.webappBaseUrl.replace(/\/$/, '');
+    const base = (ctx.webappBaseUrl || remoteBaseUrl || `http://localhost:${ctx.activePort}`).replace(/\/$/, '');
     const params = new URLSearchParams({ code: pairingCode });
-    if (remoteBaseUrl) params.set('remote', remoteBaseUrl);
+    if (ctx.webappBaseUrl && remoteBaseUrl && base !== remoteBaseUrl) params.set('remote', remoteBaseUrl);
+    params.set('auto', '1');
     return `${base}/code?${params.toString()}`;
 }
 
@@ -157,7 +138,7 @@ export function startCodeAutoRefresh() {
         if (!ctx.silentMode) {
             const snapshot = getCurrentPairingSnapshot();
             console.log(`\n  \x1b[38;5;214m🔑  New Code: ${snapshot?.formatted || ctx.currentPairingCode.formatted}\x1b[0m  \x1b[2m(auto-refreshed)\x1b[0m`);
-            if (QRCode && snapshot?.connectUrl) {
+            if (QRCode && snapshot?.remoteBaseUrl) {
                 QRCode.toString(snapshot.connectUrl, { type: 'terminal', small: true, errorCorrectionLevel: 'L' })
                     .then(qr => console.log(`\n${qr}`))
                     .catch(() => {});
@@ -247,8 +228,8 @@ export function getCurrentPairingSnapshot() {
     if (!pairing) return null;
     const localIPs = getLocalIPs();
     const tunnelUrls = getTunnelBaseUrls();
-    const connectTargets = Array.from(new Set([...localIPs, ...tunnelUrls]));
-    const remoteBaseUrl = pickPreferredRemoteBase(connectTargets, ctx.activePort);
+    const connectTargets = [...tunnelUrls, ...ctx.lanOrigins];
+    const remoteBaseUrl = tunnelUrls.find(url => url.startsWith('https://')) || connectTargets[0] || null;
     const connectUrl = buildConnectUrl(pairing.code, remoteBaseUrl);
     const expiresIn = Math.max(0, Math.round((pairing.expiresAt - Date.now()) / 1000));
 
@@ -283,7 +264,7 @@ app.post('/pair', (req, res) => {
         console.log(`\n  🔑 Pairing code generated: ${snapshot?.formatted || snapshot?.code || 'N/A'}`);
         console.log(`     Expires in ${snapshot?.expiresIn ?? 0}s`);
         // Print QR code in terminal if available
-        if (QRCode && snapshot?.connectUrl) {
+        if (QRCode && snapshot?.remoteBaseUrl) {
             QRCode.toString(snapshot.connectUrl, { type: 'terminal', small: true, errorCorrectionLevel: 'L' })
                 .then(qr => { if (!ctx.silentMode) console.log(`\n${qr}`); })
                 .catch(() => {});

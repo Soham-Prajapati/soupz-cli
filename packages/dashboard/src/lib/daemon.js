@@ -5,6 +5,8 @@
 
 import { supabase } from './supabase.js';
 
+export const bundledDashboard = import.meta.env.MODE === 'daemon';
+export const docsSite = !bundledDashboard && typeof window !== 'undefined' && window.location.hostname === 'soupz.vercel.app';
 const DEFAULT_DAEMON_URL = import.meta.env.VITE_DAEMON_URL || 'http://localhost:7533';
 const DAEMON_URL_KEY = 'soupz_daemon_url';
 const DAEMON_URL_SESSION_KEY = 'soupz_daemon_url_session';
@@ -15,6 +17,7 @@ const DAEMON_TOKEN_REFRESH_THRESHOLD_MS = 23 * 60 * 60 * 1000;
 const DAEMON_TOKEN_REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
 
 export function getDaemonUrl() {
+  if (bundledDashboard) return window.location.origin;
   return localStorage.getItem(DAEMON_URL_KEY)
     || sessionStorage.getItem(DAEMON_URL_SESSION_KEY)
     || DEFAULT_DAEMON_URL;
@@ -274,7 +277,7 @@ export function disconnectDaemonWS() {
   wsUrl = null;
 }
 
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && !docsSite) {
   const refreshOnActive = () => { void refreshDaemonToken(); };
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') refreshOnActive();
@@ -323,11 +326,11 @@ export async function getDevServerUrl(cwd = '') {
  */
 export async function listDirectories(path) {
   const t = getStoredToken();
-  if (!t) return null;
+  if (!t && !isLocalDaemon()) return null;
   try {
     const url = `${getDaemonUrl()}/api/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`;
     const res = await fetch(url, {
-      headers: { 'X-Soupz-Token': t },
+      headers: t ? { 'X-Soupz-Token': t } : {},
     });
     if (!res.ok) return null;
     return await res.json();
@@ -341,7 +344,7 @@ export async function listDirectories(path) {
  */
 export async function initProject({ name, path, supabase, github }) {
   const t = getStoredToken();
-  if (!t) return null;
+  if (!t && !isLocalDaemon()) return null;
   try {
     const res = await fetch(`${getDaemonUrl()}/api/fs/init`, {
       method: 'POST',
@@ -437,11 +440,12 @@ export async function getAgentModels({ refresh = false } = {}) {
 export async function checkDaemonHealth() {
   try {
     const t = getStoredToken();
-    const res = await fetch(`${getDaemonUrl()}/health`, {
+    const res = await fetch(`${getDaemonUrl()}/health/full`, {
       headers: t ? { 'X-Soupz-Token': t } : {},
     });
+    if (!res.ok) return { online: false, needsPairing: res.status === 401 };
     const data = await res.json();
-    return { online: true, version: data.version, machine: data.hostname || data.machine };
+    return { online: data.authenticated === true, version: data.version, machine: data.hostname || data.machine };
   } catch {
     return { online: false };
   }
@@ -1002,8 +1006,8 @@ export async function sendTerminalCommand(daemonUrl, token, command) {
 }
 
 export function getTerminalPageUrl(daemonUrl, token) {
-  const url = new URL('https://soupz.vercel.app/terminal');
+  const url = new URL('/terminal', window.location.origin);
   url.searchParams.set('token', token);
-  url.searchParams.set('remote', daemonUrl);
+  if (!bundledDashboard) url.searchParams.set('remote', daemonUrl);
   return url.toString();
 }

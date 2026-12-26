@@ -122,7 +122,11 @@ The remote server also exposes REST endpoints for simple integrations.
 
 ---
 
-## Setup & Usage
+## Phone browser
+
+Scan the QR from `npx soupz-cli --lan` on trusted Wi-Fi (unencrypted) or `npx soupz-cli --cloud` from anywhere. The CLI serves the dashboard directly. See the [CLI guide](soupz-cli-guide.md).
+
+## Native app setup
 
 ### 1. Start the Remote Server (on your laptop)
 
