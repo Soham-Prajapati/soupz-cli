@@ -4,7 +4,7 @@ Get Soupz running on your machine and connected to the web dashboard.
 
 ## Prerequisites
 
-- Node.js 18+
+- Node.js 22.12+
 - npm (or pnpm)
 - At least one CLI agent installed:
   - **Gemini** (free): `npm install -g @google/gemini-cli`

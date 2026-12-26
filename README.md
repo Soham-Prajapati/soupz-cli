@@ -25,7 +25,7 @@ The main pieces are:
 
 ## Requirements
 
-- Node.js 18 or newer and npm.
+- Node.js 22.12 or newer and npm.
 - A local copy of this repository with dependencies installed.
 - At least one supported CLI if you want Soupz to run agent prompts.
 

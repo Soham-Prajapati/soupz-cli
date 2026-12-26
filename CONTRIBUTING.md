@@ -6,7 +6,7 @@ need to get a change from idea to merged PR.
 
 ## Prerequisites
 
-- Node.js >= 18 (enforced via `engines` in `package.json`)
+- Node.js >= 22.12 (enforced via `engines` in `package.json`)
 - npm (the repo uses npm workspaces: `packages/*`)
 
 ## Development setup

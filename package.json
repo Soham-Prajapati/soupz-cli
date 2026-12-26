@@ -43,18 +43,18 @@
         "chalk": "^5.3.0",
         "conf": "^13.0.1",
         "dotenv": "^17.3.1",
-        "express": "^4.21.0",
-        "figlet": "^1.8.0",
+        "express": "^4.22.3",
+        "figlet": "^1.11.3",
         "gradient-string": "^3.0.0",
         "meow": "^13.0.0",
-        "puppeteer-core": "^24.37.5",
+        "puppeteer-core": "^25.19.0",
         "qrcode": "^1.5.4",
         "tree-kill": "^1.2.2",
-        "ws": "^8.18.0",
-        "yaml": "^2.6.1"
+        "ws": "^8.23.0",
+        "yaml": "^2.8.3"
     },
     "engines": {
-        "node": ">=18"
+        "node": ">=22.12"
     },
     "keywords": [
         "ai",
@@ -68,5 +68,10 @@
         "gemini"
     ],
     "author": "Shubh Prajapati",
-    "license": "MIT"
+    "license": "MIT",
+    "overrides": {
+        "monaco-editor": {
+            "dompurify": "^3.5.0"
+        }
+    }
 }
