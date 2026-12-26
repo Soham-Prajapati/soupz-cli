@@ -257,23 +257,7 @@ export function detectIntent(prompt) {
 // ---------------------------------------------------------------------------
 
 // Default fallback agent ordering (by general capability breadth)
-const DEFAULT_AGENT_ORDER = ['gemini', 'codex', 'copilot', 'claude-code', 'kiro'];
-
-// Category → preferred CLI agents (ordered by preference, first available wins)
-const CATEGORY_PREFERRED_AGENTS = {
-  code:     ['codex', 'gemini', 'copilot', 'claude-code'],
-  design:   ['gemini', 'codex', 'copilot', 'claude-code'],
-  research: ['gemini', 'codex', 'copilot', 'claude-code'],
-  strategy: ['gemini', 'codex', 'copilot', 'claude-code'],
-  content:  ['gemini', 'codex', 'copilot', 'claude-code'],
-  business: ['gemini', 'codex', 'copilot', 'claude-code'],
-  general:  ['gemini', 'codex', 'copilot', 'claude-code'],
-};
-
-// Legacy single-agent mapping (for backwards compat)
-const CATEGORY_PREFERRED_AGENT = Object.fromEntries(
-  Object.entries(CATEGORY_PREFERRED_AGENTS).map(([k, v]) => [k, v[0]])
-);
+const DEFAULT_AGENT_ORDER = ['claude-code', 'codex', 'copilot', 'gemini', 'kiro'];
 
 // Agent capability tiers — what each agent is good/bad at
 const AGENT_CAPABILITIES = {
@@ -342,6 +326,8 @@ export function selectAgentLocally(prompt, availableAgents, requestedAgent) {
   // Normalise availableAgents to a Set of ids
   const availSet = resolveAvailableSet(availableAgents);
 
+  if (!availSet.size) return { cliAgent: null, specialist: 'dev', fallbackReason: 'No ready agents' };
+
   // Score all CLI agents — multiply keyword score by learned weight boost
   // Filter out agents that should be deprioritized or are cooling down from rate limits
   const agentScores = CLI_AGENTS
@@ -364,21 +350,13 @@ export function selectAgentLocally(prompt, availableAgents, requestedAgent) {
       cliAgent = anyAvailable[0].id;
       fallbackReason = `Only ${anyAvailable[0].name} available`;
     } else {
-      // Truly nothing — pick from category preference list
-      cliAgent = pickFirstAvailable(
-        CATEGORY_PREFERRED_AGENTS[category] || DEFAULT_AGENT_ORDER,
-        availSet
-      ) || 'gemini'; // gemini is free, most accessible fallback
-      fallbackReason = 'No agents detected — defaulting to Gemini (free)';
+      cliAgent = null;
+      fallbackReason = 'No ready agents';
     }
   } else if (agentScores[0].score > 0) {
     cliAgent = agentScores[0].id;
   } else {
-    // No keyword match — use category preference list, respecting availability
-    cliAgent = pickFirstAvailable(
-      CATEGORY_PREFERRED_AGENTS[category] || DEFAULT_AGENT_ORDER,
-      availSet
-    ) || agentScores[0]?.id || 'gemini';
+    cliAgent = pickFirstAvailable(DEFAULT_AGENT_ORDER, new Set(agentScores.map(a => a.id)));
   }
 
   // Score all non-auto specialists
@@ -424,6 +402,7 @@ const DAEMON_URL = 'http://localhost:7533';
 export async function selectAgentWithDaemon(prompt, availableAgents) {
   const availSet = resolveAvailableSet(availableAgents);
   const agentList = [...availSet].filter(Boolean);
+  if (!agentList.length) return null;
 
   try {
     const controller = new AbortController();

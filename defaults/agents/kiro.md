@@ -19,10 +19,10 @@ routing_keywords:
   - specification
   - autonomous build
   - auto code
-auth_command: "kiro auth login"
-logout_command: "kiro auth logout"
-status_command: "kiro --version"
-build_args: ["chat", "{prompt}"]
+auth_command: "kiro-cli login"
+logout_command: "kiro-cli logout"
+status_command: "kiro-cli whoami"
+build_args: ["chat", "--no-interactive", "{prompt}"]
 grade: 80
 usage_count: 0
 ---

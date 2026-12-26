@@ -1,38 +1,16 @@
 import chalk from 'chalk';
-import { spawn, execSync, execFileSync } from 'child_process';
+import { AgentSpawner } from '../agents/spawner.js';
+import { readyTools, noReadyMessage } from '../agents/runtime.js';
+import { explainAgentSelection } from '../agents/routing.js';
 import { randomUUID } from 'crypto';
 import { synthesizeResults } from './synthesis.js';
 import { indicatesNeedsInput, recordAgentRunState, renderFleetView } from './monitoring.js';
 import { RECIPES, RECIPE_CHAINS } from './recipes.js';
 
-const COPILOT_FAST_MODEL = process.env.SOUPZ_COPILOT_FAST_MODEL || 'gpt-4.1';
-const COPILOT_ROUTING_MODEL = process.env.SOUPZ_COPILOT_ROUTING_MODEL || 'gpt-4.1';
-
 export const FleetMixin = {
     async getSmartRouting(prompt) {
-        console.log(chalk.hex('#888')('  🧠 Smart Router (gpt-5-mini) analyzing task...'));
-        try {
-            const availableAgents = this.registry.headless().filter(a => a.available).map(a => a.id).join(', ');
-            const routerPrompt = `Analyze the following user request.
-Available Agents: ${availableAgents}
-
-Determine:
-1. "strategy": 
-   - "direct": A simple, straightforward task.
-   - "subagent": A task with independent parts that can be done in parallel.
-   - "team": A task requiring collaborative discussion, architectural planning, or complex multi-persona thinking (e.g. "design a system", "act as a team lead", "orchestrate this project").
-2. "primaryAgent": Best agent for this (prefer 'gemini' for research/UI, 'codex' for deep code reasoning, 'copilot' for GitHub workflow tasks).
-
-Respond ONLY with a JSON object: {"strategy": "direct|subagent|team", "primaryAgent": "agentId"}
-
-Request: "${prompt.slice(0, 1000)}"`;
-            
-            const out = execFileSync('gh', ['copilot', 'explain', '--model', COPILOT_ROUTING_MODEL, '-p', routerPrompt], { timeout: 15000, encoding: 'utf8' });
-            const result = out.toString() || '';
-            const match = result.match(/\{\s*"strategy"\s*:\s*"(direct|subagent|team)"\s*,\s*"primaryAgent"\s*:\s*"(\w+)"\s*\}/i);
-            if (match) return { strategy: match[1].toLowerCase(), agent: match[2].toLowerCase() };
-        } catch { /* ignore error */ }
-        return { strategy: 'direct', agent: null };
+        const choice = await this.orchestrator.routeAI(prompt);
+        return { strategy: 'direct', agent: choice?.agent || null };
     },
 
     getTaskComplexity(prompt) {
@@ -58,7 +36,7 @@ Request: "${prompt.slice(0, 1000)}"`;
     isComplexTask(prompt) { return this.getTaskComplexity(prompt) >= 1; },
 
     async orchestrateMultiAgent(prompt, primaryToolId) {
-        const available = this.registry.headless().filter(a => a.available);
+        const available = readyTools(this.registry);
         const agentNames = available.map(a => `${a.icon} ${a.id}`).join(', ');
         console.log(chalk.hex('#A855F7')(`\n  ⚡ Multi-Agent Orchestration (${available.length} kitchens: ${agentNames})`));
 
@@ -78,7 +56,7 @@ Request: "${prompt.slice(0, 1000)}"`;
 
         console.log(chalk.hex('#4ECDC4')(`  📋 Decomposed into ${tasks.length} sub-tasks:\n`));
         const assignments = tasks.map((task, i) => {
-            const toolId = this.pickAgentForTask(task.prompt || task.title, available) || primaryToolId;
+            const toolId = this.pickAgentForTask(task.prompt || task.title, available)?.id || primaryToolId;
             const toolAgent = this.registry.get(toolId);
             console.log(chalk.hex('#4ECDC4')(`  ${i + 1}. `) + chalk.hex(toolAgent?.color || '#888')(`${toolAgent?.icon || '○'} ${toolId}`) + chalk.dim(` — ${task.title}`));
             return { ...task, toolId };
@@ -111,76 +89,36 @@ Request: "${prompt.slice(0, 1000)}"`;
         }
     },
 
-    pickAgentForTask(taskText, available, forceZeroCost = true) {
-        const lower = (taskText || '').toLowerCase();
-        const geminiSignals = /\b(ui|design|frontend|front-end|css|html|layout|visual|creative|style|color|animation|svg|image|icon|logo|illustration|landing|page|component|react|tailwind|responsive|research|analysis|compare|summarize)\b/i;
-        const codexSignals = /\b(refactor|architecture|module|implementation|typescript|javascript|python|bug|fix|debug|test|code review|codebase)\b/i;
-        const copilotSignals = /\b(github|pull request|pr|issue|merge|commit|branch|workflow|actions|terminal|shell|cli|command|docker|ci|cd|pipeline)\b/i;
-
-        const score = (re) => ((lower.match(re) || []).length);
-        const scores = {
-            gemini: score(geminiSignals),
-            codex: score(codexSignals),
-            copilot: score(copilotSignals),
-        };
-
-        const byId = (id) => available.find(a => a.id === id);
-        const candidates = Object.entries(scores)
-            .map(([id, taskScore]) => ({ id, taskScore, agent: byId(id) }))
-            .filter((entry) => entry.agent)
-            .sort((a, b) => b.taskScore - a.taskScore);
-
-        let picked = candidates[0]?.agent || byId('gemini') || byId('codex') || byId('copilot') || available[0];
-
-        if ((scores.gemini === 0 && scores.codex === 0 && scores.copilot === 0) && byId('gemini')) {
-            picked = byId('gemini');
-        }
-
-        if (forceZeroCost && picked.id === 'copilot') picked._forceModel = COPILOT_FAST_MODEL;
-        return picked;
+    pickAgentForTask(taskText, available) {
+        const choice = explainAgentSelection(taskText, available.map(a => a.id));
+        return available.find(a => a.id === choice.agent);
     },
 
     async runSubAgents(prompt) {
-        const available = this.registry.headless().filter(a => a.available);
-        if (available.length === 0) return console.log(chalk.red('  No kitchens available.'));
+        const available = readyTools(this.registry);
+        if (available.length === 0) return console.log(chalk.red(noReadyMessage()));
         console.log(chalk.hex('#A855F7')(`\n  🧬 Sub-Agent Workflow — decomposing task into atomic steps…`));
         let tasks;
         try { tasks = await this.orchestrator.decompose(prompt); } catch { tasks = [{ title: 'Execute task', prompt: prompt }]; }
         console.log(chalk.dim(`  Generated ${tasks.length} sub-tasks.`));
         console.log(chalk.hex('#A855F7')(`  📝 Creating implementation plan…`));
-        let plan = '';
-        try {
-            const planPrompt = `Create a high-level technical implementation plan for these tasks. Be surgical and precise. 
-Original request: "${prompt}"
-Tasks:
-${tasks.map((t, i) => `${i + 1}. ${t.title}: ${t.prompt}`).join('\n')}
-
-Implementation Plan:`;
-            const planOut = execFileSync('gh', ['copilot', 'explain', '--model', COPILOT_FAST_MODEL, '-p', planPrompt], { timeout: 20000, encoding: 'utf8' });
-            plan = planOut.toString().trim();
-            console.log(chalk.dim(plan.slice(0, 500) + '...'));
-        } catch { plan = 'Execute tasks in parallel.'; }
-
+        const plan = tasks.map(t => t.title).join('\n');
         const workerCount = Math.min(tasks.length, 4);
         console.log(chalk.hex('#4ECDC4')(`\n  📡 Spawning ${workerCount} isolated sub-agents based on the plan…\n`));
         const results = await Promise.all(tasks.slice(0, workerCount).map((task, i) => {
             return new Promise((resolve) => {
-                const agent = this.pickAgentForTask(task.prompt || task.title, available, true);
+                const agent = this.pickAgentForTask(task.prompt || task.title, available);
                 console.log(chalk.hex(agent.color || '#888')(`  ${i + 1}. Sub-agent [${agent.id}]`) + chalk.dim(` — ${task.title}`));
                 const taskWithPlan = `Plan Context: ${plan}\n\nYour specific sub-task: ${task.prompt || task.title}`;
-                const args = (agent.build_args || []).map(a => a === '{prompt}' ? taskWithPlan : a);
-                if (agent._forceModel && !args.includes('--model')) args.push('--model', agent._forceModel);
-                else if (agent.id === 'copilot' && !args.includes('--model')) args.push('--model', COPILOT_FAST_MODEL);
-                const proc = spawn(agent.binary, args, { cwd: this.cwd || process.cwd() });
-                let out = '';
-                proc.stdout.on('data', d => out += d.toString());
-                proc.stderr.on('data', d => out += d.toString());
-                proc.on('close', (code) => resolve({ task: task.title, output: out, code }));
+                new AgentSpawner(this.registry).run(agent.id, taskWithPlan, this.cwd).then(
+                    output => resolve({ task: task.title, output, code: 0 }),
+                    err => resolve({ task: task.title, output: err.message, code: err.exitCode || 1 }),
+                );
             });
         }));
 
         console.log(chalk.hex('#A855F7')(`\n  🧠 Synthesis Phase — synthesizing sub-agent reports…\n`));
-        await synthesizeResults(this, prompt, plan, results, available, COPILOT_FAST_MODEL);
+        await synthesizeResults(this, prompt, plan, results, available);
     },
 
     async runAgentTeam(prompt) {
@@ -191,8 +129,8 @@ Implementation Plan:`;
             { role: 'QA', goal: 'Identify potential edge cases, security risks, and bugs.' }
         ];
         let discussionHistory = `Problem to solve: "${prompt}"\n\n`;
-        const available = this.registry.headless().filter(a => a.available);
-        if (available.length === 0) return console.log(chalk.red('  No kitchens available.'));
+        const available = readyTools(this.registry);
+        if (available.length === 0) return console.log(chalk.red(noReadyMessage()));
         for (const member of teamMembers) {
             console.log(chalk.hex('#A855F7')(`  🗣️  ${member.role} is contributing to the plan…`));
             const turnPrompt = `We are a collaborative agent team.
@@ -203,16 +141,8 @@ Your Role: ${member.role}
 Your specific goal: ${member.goal}
 
 Provide your expert input. Build upon what others have said. If you disagree, explain why. Keep it surgical.`;
-            const agent = this.pickAgentForTask(turnPrompt, available, true);
-            const args = (agent.build_args || []).map(a => a === '{prompt}' ? turnPrompt : a);
-            if (agent.id === 'copilot' && !args.includes('--model')) args.push('--model', COPILOT_FAST_MODEL);
-            const out = await new Promise(resolve => {
-                const proc = spawn(agent.binary, args, { cwd: this.cwd || process.cwd() });
-                let text = '';
-                proc.stdout.on('data', d => { text += d.toString(); });
-                proc.stderr.on('data', d => { text += d.toString(); });
-                proc.on('close', () => resolve(text));
-            });
+            const agent = this.pickAgentForTask(turnPrompt, available);
+            const out = await this.spawner.run(agent.id, turnPrompt, this.cwd);
             discussionHistory += `\n[${member.role} Input]:\n${out.trim()}\n`;
         }
         console.log(chalk.hex('#4ECDC4')(`\n  🧠 Final Synthesis — merging team intelligence…\n`));
@@ -224,7 +154,7 @@ Original Request: "${prompt}"`;
     },
 
     async spawnFleet(prompt) {
-        const available = this.registry.headless().filter(a => a.available);
+        const available = readyTools(this.registry);
         if (available.length === 0) return console.log(chalk.red('  No kitchens available for fleet deployment.'));
         let tasks;
         try {
@@ -249,12 +179,8 @@ Original Request: "${prompt}"`;
             const taskPrompt = task.description || task.title || prompt;
             const agent = this.pickAgentForTask(taskPrompt, available);
             console.log(chalk.hex(agent.color || '#888')(`  ${i + 1}. ${agent.icon} ${agent.id}`) + chalk.dim(` — ${task.title}`));
-            const args = (agent.build_args || []).map(a => a === '{prompt}' ? taskPrompt : a);
-            const savedModel = this.modelPrefs[agent.id] || this.modelPrefs.auto;
-            if (savedModel && agent.id === 'copilot' && !args.includes('--model')) args.push('--model', savedModel);
-
             const workerId = randomUUID().slice(0, 8);
-            const proc = spawn(agent.binary, args, { cwd: this.cwd || process.cwd() });
+            const runner = new AgentSpawner(this.registry);
             const worker = {
                 id: workerId,
                 task: task.title,
@@ -263,7 +189,7 @@ Original Request: "${prompt}"`;
                 status: 'running',
                 output: '',
                 error: null,
-                proc,
+                proc: null,
             };
             const meterId = `fleet:${workerId}`;
             recordAgentRunState(this.meter, meterId, 'running', worker.startTime);
@@ -276,8 +202,8 @@ Original Request: "${prompt}"`;
                     worker.status = 'needs-input';
                 }
             };
-            proc.stdout.on('data', captureOutput);
-            proc.stderr.on('data', captureOutput);
+            runner.on('spawn', (_, proc) => { worker.proc = proc; });
+            runner.on('output', (_, chunk) => captureOutput(chunk.text));
             worker.done = new Promise((resolve) => {
                 let settled = false;
                 const finish = (code, error = null) => {
@@ -297,8 +223,10 @@ Original Request: "${prompt}"`;
                         workerId: worker.id,
                     });
                 };
-                proc.once('close', (code) => finish(code, code === 0 ? null : `Exited with code ${code ?? 'unknown'}`));
-                proc.once('error', (err) => finish(null, err?.message || 'Failed to start worker'));
+                runner.run(agent.id, taskPrompt, this.cwd).then(
+                    () => finish(0),
+                    err => finish(err.exitCode || 1, err.message),
+                );
             });
         }
 
@@ -321,7 +249,7 @@ Original Request: "${prompt}"`;
 
             console.log(chalk.hex('#A855F7')(`\n  🧠 Fleet Synthesis (${runId}) — merging ${results.length} worker reports…\n`));
             try {
-                const synthesis = await synthesizeResults(this, prompt, plan || 'Execute tasks in parallel.', results, available, COPILOT_FAST_MODEL);
+                const synthesis = await synthesizeResults(this, prompt, plan || 'Execute tasks in parallel.', results, available);
                 fleetRun.synthesis = synthesis || null;
                 fleetRun.status = 'synthesized';
                 if (synthesis) {

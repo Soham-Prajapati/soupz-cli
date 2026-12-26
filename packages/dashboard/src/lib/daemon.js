@@ -225,15 +225,10 @@ export function connectDaemonWS(token) {
       }
 
       if (msg.type === 'agent_chunk') {
-        const handler = wsChunkHandlers.get(msg.orderId) || wsChunkHandlers.get('*');
-        const safeChunk = sanitizeAgentChunk(msg.chunk);
-        if (safeChunk) handler?.(safeChunk, false);
-      } else if (msg.type === 'order_update' && (msg.data?.status === 'completed' || msg.data?.status === 'failed')) {
-        const handler = wsChunkHandlers.get(msg.data.id) || wsChunkHandlers.get('*');
-        handler?.('', true); // signal done
-        // Clean up handlers for this order
-        wsChunkHandlers.delete(msg.data.id);
-        wsChunkHandlers.delete('*');
+        const chunk = sanitizeAgentChunk(msg.chunk);
+        if (chunk) wsChunkHandlers.get(msg.orderId)?.(chunk);
+      } else if (msg.type === 'order_update') {
+        wsChunkHandlers.get(msg.data?.id)?.('', msg.data);
       }
     } catch { /* ignore parse errors */ }
   };
@@ -493,6 +488,7 @@ export async function sendAgentPrompt(request, userId, onChunk) {
       // Wait for WS to be ready
       await new Promise((resolve) => {
         if (ws.readyState === 1) return resolve();
+        setTimeout(resolve, 1500);
         ws.addEventListener('open', resolve, { once: true });
         ws.addEventListener('error', resolve, { once: true });
       });
@@ -538,38 +534,47 @@ export async function sendAgentPrompt(request, userId, onChunk) {
 
         const payload = await res.json();
         const order = payload?.order || payload;
-        let settled = false;
-        const settle = (value) => {
-          if (settled) return;
-          settled = true;
-          resolve(value);
-        };
+        if (!onChunk || !order?.id) return resolve(order?.id);
 
-        if (onChunk && order?.id) {
-          // Register chunk handler for this order
-          wsChunkHandlers.set(order.id, (chunk, done) => {
-            if (done) {
-              try { onChunk('', true); } catch { /* ignore callback errors */ }
-              settle(order.id);
-            } else {
-              onChunk(chunk, false);
-            }
-          });
-          wsChunkHandlers.set('*', (chunk, done) => {
-            if (done) {
-              try { onChunk('', true); } catch { /* ignore callback errors */ }
-              settle(order.id);
-            } else {
-              onChunk(chunk, false);
-            }
-          }); // fallback for unkeyed messages
-
-          if (returnOrderImmediately) {
-            settle(order.id);
+        let delivered = '';
+        let finished = false;
+        let timer;
+        const update = (chunk, state) => {
+          if (finished) return;
+          if (chunk) {
+            delivered += chunk;
+            onChunk(chunk, false);
           }
-        } else {
-          settle(order?.id);
-        }
+          if (!state) return;
+          request.onOrder?.(state);
+          if (!['failed', 'cancelled', 'completed'].includes(state.status)) return;
+          finished = true;
+          clearTimeout(timer);
+          wsChunkHandlers.delete(order.id);
+          if (state.stdout?.startsWith(delivered)) {
+            const missed = state.stdout.slice(delivered.length);
+            if (missed) onChunk(missed, false);
+          }
+          onChunk('', true);
+          if (state.status === 'failed') reject(new Error(state.error || state.stderr || 'Agent failed'));
+          else resolve(order.id);
+        };
+        // The process may finish before POST returns or while the socket reconnects.
+        const reconcile = async () => {
+          const detail = await getOrderDetail(order.id);
+          if (finished) return;
+          if (detail) update('', detail);
+          if (!finished) timer = setTimeout(reconcile, 2000);
+        };
+        wsChunkHandlers.set(order.id, (chunk, state) => {
+          if (state?.status === 'completed' && !delivered) {
+            clearTimeout(timer);
+            void reconcile();
+          } else update(chunk, state);
+        });
+        update('', order);
+        if (!finished) void reconcile();
+        if (returnOrderImmediately) resolve(order.id);
       } catch (err) {
         reject(new Error(`Daemon error: ${err.message}`));
       }
@@ -580,7 +585,7 @@ export async function sendAgentPrompt(request, userId, onChunk) {
   if (supabase && userId) {
     return new Promise(async (resolve, reject) => {
       try {
-        const commandPayload = { prompt, agentId, mode };
+        const commandPayload = { prompt, agentId, mode, allowedAgents };
         if (selectedModel) commandPayload.selectedModel = selectedModel;
         if (agentModels && Object.keys(agentModels).length > 0) commandPayload.agentModels = agentModels;
         const commandId = await sendCommand('AGENT_PROMPT', commandPayload, userId);

@@ -313,8 +313,8 @@ app.get('/api/usage', requireAuth, (req, res) => {
         try {
             let cmd = '';
             if (agent === 'gemini') cmd = 'gemini --version';
-            else if (agent === 'codex') cmd = 'gh copilot --version';
-            else if (agent === 'copilot') cmd = 'gh copilot --version';
+            else if (agent === 'codex') cmd = 'codex --version';
+            else if (agent === 'copilot') cmd = 'copilot --version';
             else if (agent === 'claude') cmd = 'claude --version';
             else if (agent === 'kiro') cmd = 'kiro-cli --version';
 

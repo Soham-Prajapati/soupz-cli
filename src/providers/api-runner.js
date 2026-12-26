@@ -9,9 +9,9 @@ export const SUPPORTED_API_PROVIDERS = {
         name: 'Anthropic (Claude)',
         envKey: 'ANTHROPIC_API_KEY',
         models: {
-            fast: 'claude-haiku-4-5-20251001',
-            balanced: 'claude-sonnet-4-6',
-            powerful: 'claude-opus-4-6',
+            fast: 'claude-haiku-5-5',
+            balanced: 'claude-sonnet-5-6',
+            powerful: 'claude-opus-5-6',
         },
         endpoint: 'https://api.anthropic.com/v1/messages',
         icon: '🧠',
@@ -20,9 +20,9 @@ export const SUPPORTED_API_PROVIDERS = {
         name: 'OpenAI (GPT)',
         envKey: 'OPENAI_API_KEY',
         models: {
-            fast: 'gpt-4o-mini',
-            balanced: 'gpt-4o',
-            powerful: 'gpt-4o',
+            fast: 'gpt-5.4-mini',
+            balanced: 'gpt-5.4',
+            powerful: 'gpt-5.4',
         },
         endpoint: 'https://api.openai.com/v1/chat/completions',
         icon: '🤖',
@@ -31,9 +31,9 @@ export const SUPPORTED_API_PROVIDERS = {
         name: 'Groq (Ultra-fast)',
         envKey: 'GROQ_API_KEY',
         models: {
-            fast: 'llama-3.1-8b-instant',
-            balanced: 'llama-3.3-70b-versatile',
-            powerful: 'llama-3.3-70b-versatile',
+            fast: 'openai/gpt-oss-20b',
+            balanced: 'openai/gpt-oss-120b',
+            powerful: 'openai/gpt-oss-120b',
         },
         endpoint: 'https://api.groq.com/openai/v1/chat/completions',
         icon: '⚡',
@@ -42,9 +42,9 @@ export const SUPPORTED_API_PROVIDERS = {
         name: 'OpenRouter',
         envKey: 'OPENROUTER_API_KEY',
         models: {
-            fast: 'meta-llama/llama-3.1-8b-instruct:free',
-            balanced: 'google/gemini-2.0-flash-exp:free',
-            powerful: 'anthropic/claude-opus-4-6',
+            fast: 'openrouter/free',
+            balanced: 'openrouter/free',
+            powerful: 'openrouter/auto',
         },
         endpoint: 'https://openrouter.ai/api/v1/chat/completions',
         icon: '🌐',
@@ -53,9 +53,9 @@ export const SUPPORTED_API_PROVIDERS = {
         name: 'Google Gemini API',
         envKey: 'GEMINI_API_KEY',
         models: {
-            fast: 'gemini-2.0-flash',
-            balanced: 'gemini-2.0-flash',
-            powerful: 'gemini-2.5-pro',
+            fast: 'gemini-3.5-flash-lite',
+            balanced: 'gemini-3.6-flash',
+            powerful: 'gemini-3.8-flash',
         },
         endpoint: 'https://generativelanguage.googleapis.com/v1beta/models',
         icon: '🔮',
@@ -159,7 +159,7 @@ async function runOpenAICompatible(prompt, systemPrompt, model, apiKey, endpoint
     if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
     messages.push({ role: 'user', content: prompt });
 
-    const body = { model, messages, stream: true, max_tokens: options.maxTokens || 4096 };
+    const body = { model, messages, stream: true, [endpoint === SUPPORTED_API_PROVIDERS.openai.endpoint ? 'max_completion_tokens' : 'max_tokens']: options.maxTokens || 4096 };
 
     const res = await fetch(endpoint, {
         method: 'POST',

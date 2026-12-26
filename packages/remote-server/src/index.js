@@ -42,7 +42,6 @@ import {
     broadcast,
     registerFleet,
     unregisterFleet,
-    selectAgent,
     explainAgentSelection,
     isAgentInstalled,
     resolveAgentBinary,
@@ -50,7 +49,6 @@ import {
     getInstalledAgentsInPriorityOrder,
     getReadyAgentsInPriorityOrder,
     resolveAutoRunAgent,
-    resolveRunAgent,
     normalizeAllowedAgents,
     wsConnectionsPerIp,
     pty,
@@ -108,30 +106,6 @@ app.get('/health/full', requireAuth, (req, res) => {
 // AUTHENTICATED: Check installed CLIs for the onboarding flow
 app.get('/api/system/check-clis', requireAuth, (req, res) => {
     const clis = {
-        gemini: {
-            bin: 'gemini',
-            versionCmd: 'gemini --version',
-            installable: true,
-            hint: 'Install via npm install -g @google/gemini-cli.',
-        },
-        claude: {
-            bin: 'claude',
-            versionCmd: 'claude --version',
-            installable: true,
-            hint: 'Install via npm install -g @anthropic-ai/claude-code.',
-        },
-        copilot: {
-            bin: null,
-            versionCmd: null,
-            installable: true,
-            hint: 'Install Copilot CLI or GitHub CLI + gh-copilot extension.',
-        },
-        codex: {
-            bin: null,
-            versionCmd: null,
-            installable: true,
-            hint: 'Install Codex CLI or GitHub CLI + gh-copilot extension.',
-        },
         supabase: {
             bin: 'supabase',
             versionCmd: 'supabase --version',
@@ -153,20 +127,20 @@ app.get('/api/system/check-clis', requireAuth, (req, res) => {
     };
 
     const results = {};
+    for (const id of ['claude-code', 'codex', 'copilot', 'gemini', 'kiro', 'ollama']) {
+        results[id === 'claude-code' ? 'claude' : id] = {
+            ...getAgentRuntimeReadiness(id), binary: resolveAgentBinary(id), installable: !['kiro', 'ollama'].includes(id),
+        };
+    }
     for (const [key, meta] of Object.entries(clis)) {
-        const resolvedBinary = (key === 'copilot' || key === 'codex')
-            ? resolveAgentBinary(key)
-            : meta.bin;
-        const versionCmd = (key === 'copilot' || key === 'codex')
-            ? (resolvedBinary ? `${resolvedBinary} --version` : null)
-            : meta.versionCmd;
-
+        const resolvedBinary = meta.bin;
+        const versionCmd = meta.versionCmd;
         try {
             if (!resolvedBinary) throw new Error('not-installed');
             execSync(`command -v "${resolvedBinary}"`, { timeout: 1000, stdio: 'ignore' });
             results[key] = {
                 installed: true,
-                ready: !['copilot', 'codex'].includes(key),
+                ready: true,
                 installable: meta.installable !== false,
                 hint: meta.hint,
             };
@@ -179,24 +153,6 @@ app.get('/api/system/check-clis', requireAuth, (req, res) => {
                     results[key].version = versionOutput.split('\n')[0];
                 }
             } catch { /* version lookup optional */ }
-            if (key === 'copilot' || key === 'codex') {
-                const state = getAgentRuntimeReadiness(key);
-                results[key].ready = !!state.ready;
-
-                if (!state.ready) {
-                    if (state.reason === 'gh_not_logged_in') {
-                        results[key].hint = 'GitHub CLI auth missing: run gh auth login.';
-                    } else if (state.reason === 'copilot_extension_missing') {
-                        results[key].hint = 'Install/auth gh-copilot extension: gh extension install github/gh-copilot then gh auth login.';
-                    } else if (state.reason === 'codex_model_unavailable') {
-                        results[key].hint = 'Codex lane is separate from Copilot and needs Codex-capable models in gh copilot models output.';
-                    } else {
-                        results[key].hint = `Runtime not ready (${state.reason || 'unknown'}).`;
-                    }
-                } else if (key === 'codex' && state.reason === 'codex_models_probe_unavailable') {
-                    results[key].hint = 'Codex is treated separately from Copilot. Model probe is unavailable, so runtime checks occur at execution time.';
-                }
-            }
         } catch {
             results[key] = {
                 installed: false,
@@ -221,7 +177,7 @@ app.post('/api/system/manage-cli', requireAuth, (req, res) => {
                 { cmd: 'npm', args: ['install', '-g', '@google/gemini-cli'] },
             ],
             codex: [
-                { cmd: 'gh', args: ['extension', 'install', 'github/gh-copilot'] },
+                { cmd: 'npm', args: ['install', '-g', '@openai/codex'] },
             ],
             claude: [
                 { cmd: 'npm', args: ['install', '-g', '@anthropic-ai/claude-code'] },
@@ -234,7 +190,7 @@ app.post('/api/system/manage-cli', requireAuth, (req, res) => {
                 { cmd: 'npm', args: ['install', '-g', 'supabase'] },
             ],
             copilot: [
-                { cmd: 'gh', args: ['extension', 'install', 'github/gh-copilot'] },
+                { cmd: 'npm', args: ['install', '-g', '@github/copilot'] },
             ],
         },
         uninstall: {
@@ -242,7 +198,7 @@ app.post('/api/system/manage-cli', requireAuth, (req, res) => {
                 { cmd: 'npm', args: ['uninstall', '-g', '@google/gemini-cli'] },
             ],
             codex: [
-                { cmd: 'gh', args: ['extension', 'remove', 'github/gh-copilot'] },
+                { cmd: 'npm', args: ['uninstall', '-g', '@openai/codex'] },
             ],
             claude: [
                 { cmd: 'npm', args: ['uninstall', '-g', '@anthropic-ai/claude-code'] },
@@ -255,7 +211,7 @@ app.post('/api/system/manage-cli', requireAuth, (req, res) => {
                 { cmd: 'npm', args: ['uninstall', '-g', 'supabase'] },
             ],
             copilot: [
-                { cmd: 'gh', args: ['extension', 'remove', 'github/gh-copilot'] },
+                { cmd: 'npm', args: ['uninstall', '-g', '@github/copilot'] },
             ],
         },
     };
@@ -310,71 +266,38 @@ app.post('/api/system/manage-cli', requireAuth, (req, res) => {
 
 // AUTHENTICATED: List available CLI agents with detailed status
 app.get('/api/agents', requireAuth, (req, res) => {
-    const installs = {
-        gemini: isAgentInstalled('gemini'),
-        codex: isAgentInstalled('codex'),
-        'claude-code': isAgentInstalled('claude-code'),
-        copilot: isAgentInstalled('copilot'),
-        kiro: isAgentInstalled('kiro'),
-    };
-
-    const runtime = {
-        gemini: getAgentRuntimeReadiness('gemini'),
-        codex: getAgentRuntimeReadiness('codex'),
-        'claude-code': getAgentRuntimeReadiness('claude-code'),
-        copilot: getAgentRuntimeReadiness('copilot'),
-        kiro: getAgentRuntimeReadiness('kiro'),
-    };
-
     const agentStatus = {
         gemini: {
-            installed: installs.gemini,
-            ready: runtime.gemini.ready,
+            ...getAgentRuntimeReadiness('gemini'),
             tier: 'free',
             usagePolicy: 'free-tier-quota',
-            reason: runtime.gemini.reason,
         },
         codex: {
-            installed: installs.codex,
-            ready: runtime.codex.ready,
+            ...getAgentRuntimeReadiness('codex'),
             tier: 'freemium',
             usagePolicy: 'plan-quota',
             lane: 'codex-reasoning',
-            reason: runtime.codex.reason,
         },
         'claude-code': {
-            installed: installs['claude-code'],
-            ready: runtime['claude-code'].ready,
+            ...getAgentRuntimeReadiness('claude-code'),
             tier: 'premium',
             usagePolicy: 'subscription',
-            reason: runtime['claude-code'].reason,
         },
         copilot: {
-            installed: installs.copilot,
-            ready: runtime.copilot.ready,
+            ...getAgentRuntimeReadiness('copilot'),
             tier: 'freemium',
             usagePolicy: 'plan-quota',
             lane: 'copilot-workflow',
-            reason: runtime.copilot.reason,
         },
         kiro: {
-            installed: installs.kiro,
-            ready: runtime.kiro.ready,
+            ...getAgentRuntimeReadiness('kiro'),
             tier: 'premium',
             usagePolicy: 'subscription',
             reliability: 'low',
-            reason: runtime.kiro.reason,
         },
     };
 
-    const simple = {
-        gemini: runtime.gemini.ready,
-        codex: runtime.codex.ready,
-        'claude-code': runtime['claude-code'].ready,
-        copilot: runtime.copilot.ready,
-        kiro: runtime.kiro.ready,
-    };
-
+    const simple = Object.fromEntries(Object.entries(agentStatus).map(([id, state]) => [id, state.ready]));
     if (req.query.detailed === 'true') {
         res.json({ agents: agentStatus, available: Object.entries(simple).filter(([,v]) => v).map(([k]) => k) });
     } else {
@@ -382,7 +305,7 @@ app.get('/api/agents', requireAuth, (req, res) => {
     }
 });
 
-// List discovered models for all CLI agents (cached 24h)
+// List discovered models for all CLI agents (cached briefly)
 app.get('/api/models', requireAuth, async (req, res) => {
     try {
         const all = await discoverAllModels();
@@ -447,11 +370,7 @@ app.post('/api/routing/explain', requireAuth, async (req, res) => {
     const cwd = (req.body?.cwd || REPO_ROOT).toString();
     const allowed = normalizeAllowedAgents(req.body?.allowedAgents);
     const readyState = getReadyAgentsInPriorityOrder(cwd, allowed);
-    const pool = readyState.ready.length > 0
-        ? readyState.ready
-        : (readyState.installed.length > 0 ? readyState.installed : ['gemini']);
-
-    const explained = explainAgentSelection(prompt, pool);
+    const explained = explainAgentSelection(prompt, readyState.ready);
     return res.json({
         selected: explained.agent,
         method: explained.method,
@@ -1329,20 +1248,9 @@ async function executeCommand(cmd) {
             case 'AGENT_PROMPT': {
                 let resolvedAgentId = payload.agentId;
                 if (resolvedAgentId === 'auto') {
-                    const agentBinaryMap = {
-                        'claude-code': 'claude',
-                        gemini: 'gemini',
-                        codex: 'gh',
-                        copilot: 'gh',
-                    };
-                    const available = ['claude-code', 'gemini', 'codex', 'copilot'].filter(id => {
-                        try {
-                            execSync(`which ${agentBinaryMap[id] || id}`, { timeout: 1000 });
-                            return true;
-                        }
-                        catch { return false; }
-                    });
-                    resolvedAgentId = await selectAgent(payload.prompt, available);
+                    const route = await resolveAutoRunAgent(payload.prompt, payload.cwd, normalizeAllowedAgents(payload.allowedAgents));
+                    if (!route.agent) throw new Error(route.error);
+                    resolvedAgentId = route.agent;
                 }
                 result = await runAgentPrompt({ ...payload, agentId: resolvedAgentId }, id, user_id);
                 break;
@@ -1374,13 +1282,15 @@ async function executeCommand(cmd) {
     }
 }
 
-async function runAgentPrompt({ prompt, agentId = 'auto', mode, cwd: workDir }, commandId, userId) {
+async function runAgentPrompt({ prompt, agentId = 'auto', mode, cwd: workDir, agentModels, selectedModel }, commandId, userId) {
     if (commandId) registerFleet(commandId, agentId, prompt);
 
     return new Promise((resolve) => {
         const args = [CLI_ENTRY];
         if (agentId && agentId !== 'auto') {
             args.push('ask', agentId, prompt);
+            const model = agentModels?.[agentId] || selectedModel;
+            if (model) args.push('--model', model);
         } else {
             args.push('run', prompt);
         }

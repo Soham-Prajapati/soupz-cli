@@ -2,7 +2,7 @@ import chalk from 'chalk';
 import { existsSync, readFileSync, readdirSync, statSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
-import { GEMINI_MODELS, COPILOT_MODELS } from './index.js';
+import { localModels } from '../agents/runtime.js';
 import { SESSIONS_DIR } from './memory.js';
 import { renderMeterView } from './monitoring.js';
 import { RECIPE_CHAINS } from './recipes.js';
@@ -48,61 +48,19 @@ export const CommandsMixin = {
     },
 
     handleModel(input) {
-        const arg = input.replace('/model', '').trim();
-        const allModels = [
-            ...GEMINI_MODELS.map(m => ({ ...m, tool: 'gemini', icon: '🔷' })),
-            ...COPILOT_MODELS.map(m => ({ ...m, tool: 'copilot', icon: '🐙' })),
-        ];
-
-        if (!arg) {
-            console.log(chalk.bold('\n  🔪 Utensils (AI Models)\n'));
-            console.log(chalk.bold('  🐙 Copilot Models:'));
-            for (const m of COPILOT_MODELS) {
-                const a = this.activeModel === m.id ? chalk.hex('#FFD93D')(' ← active') : '';
-                console.log(`    ${chalk.hex('#4ECDC4')(m.id.padEnd(40))} ${chalk.dim(m.desc)}${a}`);
-            }
-            console.log(chalk.bold('\n  🔷 Gemini Models:'));
-            for (const m of GEMINI_MODELS) {
-                const a = this.activeModel === m.id ? chalk.hex('#FFD93D')(' ← active') : '';
-                console.log(`    ${chalk.hex('#4ECDC4')(m.id.padEnd(40))} ${chalk.dim(m.desc)}${a}`);
-            }
-            console.log(chalk.dim(`\n  Usage: /utensil <model name>  (case-insensitive, partial match OK)`));
-            console.log(chalk.dim(`  Example: /utensil gpt-5 mini   or   /utensil gpt-4.1\n`));
+        const arg = input.replace(/^\/(?:model|utensil)\s*/, '').trim();
+        const tools = this.registry.headless();
+        const match = tools.find(a => localModels(a.id).includes(arg));
+        const id = this.activeTool || match?.id || this.pickBestTool('');
+        if (!id || !arg) {
+            console.log(chalk.dim('  Select a /station first, then /model <id> or /model default.'));
             return;
         }
-
-        // Case-insensitive, fuzzy search across ALL models
-        const argLower = arg.toLowerCase().replace(/[\s-]+/g, '');
-        let found = allModels.find(m => m.id.toLowerCase() === arg.toLowerCase());
-        if (!found) found = allModels.find(m => m.id.toLowerCase().replace(/[\s-]+/g, '') === argLower);
-        if (!found) found = allModels.find(m => m.id.toLowerCase().includes(arg.toLowerCase()));
-        if (!found) found = allModels.find(m => m.id.toLowerCase().replace(/[\s-]+/g, '').includes(argLower));
-        if (!found) found = allModels.find(m => argLower.includes(m.id.toLowerCase().replace(/[\s-]+/g, '')));
-
-        if (found) {
-            this.activeModel = found.id;
-            const toolKey = this.activeTool || 'auto';
-            this.modelPrefs[toolKey] = found.id;
-            this.saveModelPrefs();
-
-            // Apply model to the appropriate agent
-            if (found.tool === 'gemini') {
-                const g = this.registry.get('gemini');
-                if (g) g.build_args = ['-p', '{prompt}', '--output-format', 'stream-json', '--model', found.id, ...(this.yolo ? ['--yolo'] : [])];
-            } else if (found.tool === 'copilot') {
-                const c = this.registry.get('copilot');
-                if (c) c.build_args = ['copilot', '-p', '{prompt}', '--model', found.id, ...(this.yolo ? ['--allow-all-tools'] : [])];
-            }
-            console.log(chalk.hex('#4ECDC4')(`  🔪 Utensil: ${found.id}`) + chalk.dim(` (${found.tool} kitchen, saved for ${toolKey})`));
-        } else {
-            console.log(chalk.red(`  Unknown utensil: ${arg}`));
-            // Show closest matches
-            const matches = allModels.filter(m => m.id.toLowerCase().includes(argLower.split(' ')[0].toLowerCase()));
-            if (matches.length > 0) {
-                console.log(chalk.dim(`  Did you mean:`));
-                for (const m of matches.slice(0, 5)) console.log(chalk.dim(`    ${m.icon} ${m.id}`));
-            }
-        }
+        if (arg === 'default') delete this.modelPrefs[id];
+        else this.modelPrefs[id] = arg;
+        this._applyModelPrefs();
+        this.saveModelPrefs();
+        this.switchTool(id);
     },
 
     async handleChain(input) {
@@ -292,12 +250,9 @@ export const CommandsMixin = {
             console.log(chalk.hex('#4ECDC4')('  🧊 Spill mode OFF — back to clean kitchen.'));
         }
         const g = this.registry.get('gemini');
-        if (g) g.build_args = ['-p', '{prompt}', '--output-format', 'stream-json', ...(this.activeModel ? ['--model', this.activeModel] : []), ...(this.yolo ? ['--yolo'] : [])];
+        if (g) g.build_args = ['-p', '{prompt}', '--output-format', 'stream-json', ...(this.yolo ? ['--yolo'] : [])];
         const c = this.registry.get('copilot');
-        if (c) {
-            const modelFlag = this.modelPrefs?.copilot ? ['--model', this.modelPrefs.copilot] : [];
-            c.build_args = this.yolo ? ['copilot', '-p', '{prompt}', '--allow-all-tools', ...modelFlag] : ['copilot', '-p', '{prompt}', ...modelFlag];
-        }
+        if (c) c.build_args = ['--output-format', 'json', '--stream', 'on', '-p', '{prompt}', ...(this.yolo ? ['--allow-all-tools'] : [])];
     },
 
     async handleHackathon(input) {

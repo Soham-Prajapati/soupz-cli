@@ -1,9 +1,6 @@
 import { EventEmitter } from 'events';
-import { execFile } from 'child_process';
+import { readyTools, noReadyMessage } from '../agents/runtime.js';
 import { SemanticRouter } from './semantic-router.js';
-
-const COPILOT_FAST_MODEL = process.env.SOUPZ_COPILOT_FAST_MODEL || 'gpt-4.1';
-const COPILOT_REASONING_MODEL = process.env.SOUPZ_COPILOT_REASONING_MODEL || 'claude-sonnet-4.5';
 
 export class Orchestrator extends EventEmitter {
     constructor(registry, spawner, contextManager, memory, options = {}) {
@@ -22,6 +19,20 @@ export class Orchestrator extends EventEmitter {
         this.activeChain = null;
     }
 
+    async runAuto(agent, prompt, cwd) {
+        if (!agent) throw new Error(noReadyMessage());
+        this.emit('auto-choice', { agent });
+        try {
+            return { agent, output: await this.spawner.run(agent, prompt, cwd) };
+        } catch (error) {
+            if (!error.retryable) throw error;
+            const next = readyTools(this.registry).find(a => a.id !== agent);
+            if (!next) throw error;
+            this.emit('auto-choice', { agent: next.id, previous: agent, message: error.message });
+            return { agent: next.id, output: await this.spawner.run(next.id, prompt, cwd) };
+        }
+    }
+
     /** Smart route with semantic understanding */
     route(prompt, options = {}) {
         return this.semanticRouter.route(prompt, options);
@@ -35,7 +46,7 @@ export class Orchestrator extends EventEmitter {
     async routeAndRun(prompt, cwd) {
         // Use provider-backed routing when available, fall back to rule-based
         const routing = await this.routeAI(prompt);
-        if (!routing) throw new Error('No headless agents available');
+        if (!routing) throw new Error(noReadyMessage());
 
         // Pick the best persona (chef) with the same routing chain
         const persona = await this.semanticRouter.routePersonaAI(prompt);
@@ -100,7 +111,9 @@ export class Orchestrator extends EventEmitter {
         }
 
         try {
-            let result = await this.spawner.run(routing.agent, processed, cwd);
+            const run = await this.runAuto(routing.agent, processed, cwd);
+            routing.agent = entry.agent = run.agent;
+            let result = run.output;
             if (this.compressor) {
                 result = this.compressor.decompressResponse(result);
             }
@@ -109,8 +122,8 @@ export class Orchestrator extends EventEmitter {
             entry.endTime = Date.now();
             entry.duration = entry.endTime - entry.startTime;
             
-            // Update agent grade with AI-powered quality scoring
-            const qualityBonus = await this._assessQualityAI(result, prompt);
+            // Update agent grade with local quality scoring
+            const qualityBonus = this._assessQuality(result, prompt);
             const agent = this.registry.get(routing.agent);
             if (agent) {
                 agent.usage_count = (agent.usage_count || 0) + 1;
@@ -188,33 +201,6 @@ export class Orchestrator extends EventEmitter {
         return Math.min(score, 4);
     }
 
-    /** AI-powered quality grading — Copilot → rules fallback */
-    async _assessQualityAI(result, prompt) {
-        const ruleScore = this._assessQuality(result, prompt);
-        const gradePrompt = `Rate this AI response quality from 1-5. Reply with ONLY a number, nothing else.
-Task: ${prompt.slice(0, 150)}
-Response preview: ${result.slice(0, 300)}
-Rating (1-5):`;
-
-        // Layer 1: Try Copilot (gpt-5-mini, free, smarter)
-        try {
-            const aiScore = await new Promise((resolve, reject) => {
-                execFile('gh', ['copilot', '--model', COPILOT_FAST_MODEL, '-p', gradePrompt, '--allow-all-tools'], {
-                    timeout: 15000, maxBuffer: 1024 * 16,
-                }, (err, stdout) => {
-                    if (err) { reject(err); return; }
-                    const score = parseInt(stdout.trim().replace(/[^0-9]/g, '').slice(0, 1)) || 0;
-                    if (score >= 1 && score <= 5) resolve(score);
-                    else reject(new Error('Invalid score'));
-                });
-            });
-            return Math.min((ruleScore * 0.4 + aiScore * 0.6), 5);
-        } catch { /* fall through to rules */ }
-
-        // Pure rule-based fallback
-        return ruleScore;
-    }
-
     _assessErrorSeverity(err) {
         const msg = err.message.toLowerCase();
         // Network/auth errors = not agent's fault
@@ -258,7 +244,14 @@ Rating (1-5):`;
         }
 
         try {
-            let result = await this.spawner.run(agentId, processed, cwd);
+            let result;
+            if (options.auto) {
+                const run = await this.runAuto(agentId, processed, cwd);
+                agentId = entry.agent = run.agent;
+                result = run.output;
+            } else {
+                result = await this.spawner.run(agentId, processed, cwd);
+            }
             if (this.compressor) {
                 result = this.compressor.decompressResponse(result);
             }
@@ -326,7 +319,7 @@ Rating (1-5):`;
     }
 
     async fanOut(prompt, cwd) {
-        const agents = this.registry.headless();
+        const agents = readyTools(this.registry);
         this.emit('fan-out', { prompt, agents: agents.map((a) => a.id) });
 
         // Compress prompt once before sending to all agents
@@ -349,33 +342,7 @@ Rating (1-5):`;
         }));
     }
 
-    /** AI-powered prompt decomposition — breaks freeform text into structured tasks.
-     *  2-layer: Copilot GPT-5-mini → rule-based splitting */
     async decompose(prompt) {
-        const decomposePrompt = `Break this prompt into a JSON array of distinct tasks. Each task: {"title": "short title", "prompt": "detailed task description", "type": "ui|dev|research|planning|testing"}.
-Reply with ONLY valid JSON array, nothing else. If it's a single task, return array with one item.
-
-Prompt: ${prompt.slice(0, 1500)}
-JSON:`;
-
-        // Layer 1: Copilot GPT-5-mini
-        try {
-            const result = await new Promise((resolve, reject) => {
-                execFile('gh', ['copilot', '--model', COPILOT_FAST_MODEL, '-p', decomposePrompt, '--allow-all-tools'], {
-                    timeout: 20000, maxBuffer: 1024 * 32,
-                }, (err, stdout) => {
-                    if (err) { reject(err); return; }
-                    resolve(stdout.trim());
-                });
-            });
-            const jsonMatch = result.match(/\[[\s\S]*\]/);
-            if (jsonMatch) {
-                const tasks = JSON.parse(jsonMatch[0]);
-                if (Array.isArray(tasks) && tasks.length > 0) return tasks;
-            }
-        } catch { /* fall through */ }
-
-        // Rule-based splitting
         return this._decomposeRuleBased(prompt);
     }
 
