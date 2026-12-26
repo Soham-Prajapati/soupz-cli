@@ -5,11 +5,13 @@ Get Soupz running on your machine and connected to the web dashboard.
 ## Prerequisites
 
 - Node.js 22.12+
-- npm (or pnpm)
-- At least one CLI agent installed:
-  - **Gemini** (free): `npm install -g @google/gemini-cli`
-  - **Copilot**: `npm install -g @copilot/cli`
-  - **Kiro**: Local LLM alternative
+- npm
+- For chat, install one supported tool and sign in on the computer running Soupz.
+  - Claude Code uses `claude auth login`.
+  - Codex uses `codex login`.
+  - Gemini uses `gemini` to choose an authentication method.
+  - GitHub Copilot uses the standalone `@github/copilot` CLI and `copilot login`.
+  - Kiro uses `kiro-cli login`.
 - Optional Supabase project for a separately hosted dashboard
 
 ## 1. Start in your project folder

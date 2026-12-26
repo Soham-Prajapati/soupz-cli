@@ -38,9 +38,9 @@ Provider support reflects the definitions that ship today:
 | Provider lane | Detection / command | Notes |
 | --- | --- | --- |
 | Claude Code | `claude` | Runs in non-interactive print mode. |
-| Codex CLI | `codex` (also detects `codex-cli` or `openai-codex`) | Runs `codex exec`; the current adapter enables unattended execution. |
+| Codex CLI | `codex` | Runs `codex exec`; the current adapter enables unattended execution. |
 | Gemini CLI | `gemini` | Uses streaming JSON output; the current adapter enables unattended execution. |
-| GitHub Copilot CLI | standalone `copilot`, otherwise `gh copilot` | Requires the corresponding installed and authenticated CLI. |
+| GitHub Copilot CLI | standalone `copilot` | Requires the corresponding installed and authenticated CLI. |
 | Kiro CLI | `kiro-cli` | Runs `kiro-cli chat`. Availability depends on that binary being installed. |
 
 Specialists such as `architect`, `dev`, and `researcher` are prompt wrappers. They still need one of the available provider lanes above. Ollama is not currently a supported lane.
@@ -94,6 +94,7 @@ Prefer environment variables for configuration. Do not put credentials in tracke
 | Variable / flag | Default | Effect |
 | --- | --- | --- |
 | `SOUPZ_REMOTE_PORT` / `--port` | `7533` | Daemon port. The CLI flag takes precedence. |
+| `SOUPZ_ROUTER` | `local` | Optional semantic routing via `copilot` or `api`. For API routing set `SOUPZ_API_PROVIDER`, `SOUPZ_API_MODEL` and the matching API key. Incomplete configuration falls back to local rules. |
 | `SOUPZ_BIND_HOST` | `127.0.0.1` | Bind address. Setting `0.0.0.0` explicitly exposes the daemon to the network. |
 | `SOUPZ_APP_URL` | daemon address | Override with a separately hosted dashboard. Its exact origin is trusted. Its CSP and transport must allow access to the daemon. |
 | `SOUPZ_ALLOWED_ORIGINS` | built-in local and app origins | Comma-separated additional allowed browser origins. |
@@ -155,6 +156,10 @@ For a release candidate, also pack the tarball and install that tarball into a t
 **No provider lanes are available**
 
 Run `soupz-cli agents`, install one supported CLI from its provider, authenticate it using the provider's instructions, and retry. Loading a specialist definition does not install a provider.
+
+**The terminal cannot start**
+
+The terminal uses the optional native module `node-pty`. On macOS, Soupz repairs the execute bits on its spawn helper when npm skips install scripts. On Linux, version 1.1.0 ships without Linux prebuilds. Install Python 3, make and a C++ compiler, then rebuild `node-pty` in the Soupz installation with its build scripts enabled. Restart Soupz. Chat and editing work without this module.
 
 **The browser cannot connect**
 

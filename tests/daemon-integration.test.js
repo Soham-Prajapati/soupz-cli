@@ -1,7 +1,12 @@
-import { useFakeTools } from './fake-tools.js';
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { once } from 'node:events';
+import WebSocket from 'ws';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { resolve } from 'path';
 import { fileURLToPath } from 'url';
+
+vi.mock('../packages/remote-server/src/terminal-runtime.js', () => ({
+  loadTerminal: () => ({ pty: { spawn() { throw new Error('posix_spawnp failed'); } } }),
+}));
 
 const __dirname = resolve(fileURLToPath(import.meta.url), '..');
 const ROOT = resolve(__dirname, '..');
@@ -16,7 +21,6 @@ let sessionToken;
 const PORT = 17533; // Use a non-default port to avoid conflicts
 
 describe('Daemon Integration', () => {
-  useFakeTools();
   beforeAll(async () => {
     // Dynamic import to handle ESM
     const mod = await import(resolve(ROOT, 'packages/remote-server/src/index.js'));
@@ -320,6 +324,22 @@ describe('Daemon Integration', () => {
       // If 404, endpoint might not exist yet -- that's ok
       expect([200, 404]).toContain(res.status);
     }, 15000);
+
+    it('reports the real terminal startup failure over HTTP and WebSocket', async () => {
+      const response = await fetch(BASE_URL + '/terminal', { method: 'POST' });
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: 'posix_spawnp failed' });
+      const ws = new WebSocket(BASE_URL.replace('http:', 'ws:'));
+      try {
+        await once(ws, 'open');
+        ws.send(JSON.stringify({ type: 'auth', clientType: 'terminal' }));
+        expect(JSON.parse((await once(ws, 'message'))[0]).type).toBe('auth_success');
+        ws.send(JSON.stringify({ type: 'create_terminal' }));
+        expect(JSON.parse((await once(ws, 'message'))[0])).toEqual({ type: 'error', message: 'posix_spawnp failed' });
+      } finally {
+        ws.close();
+      }
+    });
 
     it('GET /terminals returns terminal list', async () => {
       const res = await fetch(`${BASE_URL}/terminals`);

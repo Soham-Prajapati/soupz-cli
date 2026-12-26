@@ -53,7 +53,7 @@ import {
     resolveAutoRunAgent,
     normalizeAllowedAgents,
     wsConnectionsPerIp,
-    pty,
+    pty, terminalError,
     MAX_TERMINALS,
     TERMINAL_BUFFER_MAX_LINES,
     nextTerminalId,
@@ -823,7 +823,7 @@ wss.on('connection', (ws, req) => {
 
                 case 'create_terminal': {
                     if (!pty) {
-                        ws.send(JSON.stringify({ type: 'error', message: 'Terminal unavailable (node-pty not installed)' }));
+                        ws.send(JSON.stringify({ type: 'error', message: terminalError }));
                         break;
                     }
                     if (terminals.size >= MAX_TERMINALS) {

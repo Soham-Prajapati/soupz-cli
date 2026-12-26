@@ -45,7 +45,7 @@ export class SemanticRouter extends EventEmitter {
         const routingPrompt = `Pick the single best id from this list for the given task. Reply with ONLY the id, nothing else.\n\n${options}\n\nTask: ${prompt.slice(0, 400)}\nAnswer:`;
 
         try {
-            const raw = await callApiProvider(routingPrompt, 'You are a routing engine. Reply with only the agent id.', { tier: 'fast' });
+            const raw = await callApiProvider(routingPrompt, 'You are a routing engine. Reply with only the agent id.', { provider: provider.id, model: provider.model });
             const picked = raw.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '');
             let match = candidates.find(c => c.id === picked);
             if (!match) match = candidates.find(c => picked.startsWith(c.id) || c.id.startsWith(picked));
@@ -89,7 +89,7 @@ Answer:`;
 
     async _smartRoute(prompt, candidates) {
         if (this.routerMode === 'api') {
-            const provider = getBestApiProvider('fast');
+            const provider = getBestApiProvider();
             if (provider) return this._aiRouteViaApi(prompt, candidates, provider);
         }
         if (this.routerMode === 'copilot' && getAgentRuntimeReadiness('copilot').ready) {
@@ -113,7 +113,7 @@ Answer:`;
         return this._routeRuleBased(prompt, options);
     }
 
-    /** Full AI-powered persona routing — Copilot primary, rules fallback */
+    /** Use the configured router with a local rules fallback */
     async routePersonaAI(prompt) {
         const personas = this.registry.personas();
         if (personas.length === 0) return null;

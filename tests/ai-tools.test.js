@@ -2,14 +2,12 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { useFakeTools } from './fake-tools.js';
 import { getAgentRuntimeReadiness, clearReadiness, localModels } from '../src/agents/runtime.js';
 import { getParser } from '../src/agents/parsers.js';
 
 const calls = () => readFileSync(join(process.env.HOME, 'calls'), 'utf8').trim().split('\n');
 
 describe('AI tools', () => {
-    useFakeTools();
 
     it('uses cached sign-in checks and never returns status output', () => {
         clearReadiness();
@@ -62,7 +60,6 @@ describe('AI tools', () => {
 });
 
 describe('dashboard order lifecycle', () => {
-    useFakeTools();
     let daemon, base;
     beforeAll(async () => {
         const { startRemoteServer } = await import('../packages/remote-server/src/index.js');
@@ -118,4 +115,19 @@ describe('dashboard order lifecycle', () => {
         await fetch(base + '/' + order.id + '/cancel', { method: 'POST' });
         expect((await finished(order)).status).toBe('cancelled');
     });
+});
+
+it('uses only the explicitly configured API model and matching provider key', async () => {
+    const { getBestApiProvider } = await import('../src/providers/api-runner.js');
+    vi.stubEnv('OPENAI_API_KEY', 'fixture');
+    vi.stubEnv('SOUPZ_API_PROVIDER', 'openai');
+    try {
+        expect(getBestApiProvider()).toBeNull();
+        vi.stubEnv('SOUPZ_API_MODEL', 'my-model');
+        expect(getBestApiProvider()).toMatchObject({ id: 'openai', model: 'my-model' });
+        vi.stubEnv('SOUPZ_API_PROVIDER', 'anthropic');
+        expect(getBestApiProvider()).toBeNull();
+    } finally {
+        vi.unstubAllEnvs();
+    }
 });

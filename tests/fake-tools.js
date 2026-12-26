@@ -1,23 +1,26 @@
-import { afterAll, beforeAll, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { inject } from 'vitest';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 
-// Never let an integration or stress order reach an installed CLI.
-export function useFakeTools() {
-    let dir;
-    beforeAll(() => {
-        dir = mkdtempSync(join(process.cwd(), '.test-tools-'));
-        vi.stubEnv('HOME', dir);
-        vi.stubEnv('PATH', dir + ':' + process.env.PATH);
-        vi.stubEnv('CODEX_HOME', join(dir, '.codex'));
-        vi.stubEnv('COPILOT_HOME', join(dir, '.copilot'));
-        vi.stubEnv('SOUPZ_ARCHIVE_DIR', join(dir, 'archive'));
-        for (const key of ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'SOUPZ_ROUTER', 'SUPABASE_SERVICE_ROLE_KEY']) vi.stubEnv(key, '');
-        mkdirSync(process.env.CODEX_HOME);
-        mkdirSync(process.env.COPILOT_HOME);
-        writeFileSync(join(dir, '.copilot/config.json'), '// config\n{"lastLoggedInUser":{"login":"fake"}}');
-        for (const name of ['claude', 'codex', 'copilot', 'gemini', 'kiro-cli', 'ollama', 'gh']) {
-            writeFileSync(join(dir, name), `#!/bin/sh
+// Run before imports so module-level home paths and subprocesses are isolated too.
+const dir = mkdtempSync(join(inject('testRoot'), 'home-'));
+Object.assign(process.env, {
+    HOME: dir, USERPROFILE: dir, TMPDIR: dir, XDG_CONFIG_HOME: dir,
+    PATH: dir + delimiter + process.env.PATH,
+    CODEX_HOME: join(dir, '.codex'), COPILOT_HOME: join(dir, '.copilot'),
+    SOUPZ_ARCHIVE_DIR: join(dir, 'archive'),
+    npm_config_cache: join(dir, '.npm'),
+    npm_config_ignore_scripts: 'true', npm_config_offline: 'true',
+});
+for (const name of ['npm', 'pnpm', 'yarn', 'npx', 'brew']) {
+    writeFileSync(join(dir, name), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
+}
+for (const key of ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GOOGLE_API_KEY', 'GROQ_API_KEY', 'OPENROUTER_API_KEY', 'SOUPZ_API_PROVIDER', 'SOUPZ_API_MODEL', 'GOOGLE_GENAI_USE_VERTEXAI', 'SOUPZ_ROUTER', 'SUPABASE_SERVICE_ROLE_KEY']) process.env[key] = '';
+mkdirSync(process.env.CODEX_HOME);
+mkdirSync(process.env.COPILOT_HOME);
+writeFileSync(join(dir, '.copilot/config.json'), '// config\n{"lastLoggedInUser":{"login":"fake"}}');
+for (const name of ['claude', 'codex', 'copilot', 'gemini', 'kiro-cli', 'ollama', 'gh', 'vercel', 'supabase']) {
+    writeFileSync(join(dir, name), `#!/bin/sh
 echo "${name} $*" >> "$HOME/calls"
 case "${name} $*" in
   'claude auth status --json') echo '{"loggedIn":true,"token":"never-show-this"}'; exit 0;;
@@ -45,10 +48,4 @@ case "${name} $*" in
   *) exit 99;;
 esac
 `, { mode: 0o755 });
-        }
-    });
-    afterAll(() => {
-        vi.unstubAllEnvs();
-        if (dir) rmSync(dir, { recursive: true, force: true });
-    });
 }

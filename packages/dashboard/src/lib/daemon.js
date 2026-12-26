@@ -761,16 +761,20 @@ export async function cancelOrder(orderId) {
   }
 }
 
+export function hasReadyAgent(clis) {
+  return clis.some(c => c.ready && ['claude', 'codex', 'copilot', 'gemini', 'kiro'].includes(c.name));
+}
+
 /**
  * Check which system CLIs are installed (git, docker, etc)
  * @returns {Promise<Array<{ name: string, installed: boolean, version?: string }>>}
  */
 export async function checkSystemCLIs() {
   const t = getStoredToken();
-  if (!t) return [];
+  if (!t && !isLocalDaemon()) return [];
   try {
     const res = await fetch(`${getDaemonUrl()}/api/system/check-clis`, {
-      headers: { 'X-Soupz-Token': t },
+      headers: t ? { 'X-Soupz-Token': t } : {},
     });
     if (!res.ok) return [];
     const data = await res.json();
@@ -788,13 +792,13 @@ export async function checkSystemCLIs() {
  */
 export async function manageSystemCLI(name, action = 'install') {
   const t = getStoredToken();
-  if (!t) throw new Error('Not authenticated');
+  if (!t && !isLocalDaemon()) throw new Error('Not authenticated');
   try {
     const res = await fetch(`${getDaemonUrl()}/api/system/manage-cli`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Soupz-Token': t,
+        ...(t ? { 'X-Soupz-Token': t } : {}),
       },
       body: JSON.stringify({ cli: name, action }),
     });

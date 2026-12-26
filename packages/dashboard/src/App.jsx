@@ -30,7 +30,7 @@ import { supabase, isSupabaseConfigured } from './lib/supabase.js';
 import {
   checkDaemonHealth, subscribeToDaemon, sendAgentPrompt, subscribeDaemonMessages,
   getFileTree, readFile, writeFile, getGitStatus, getGitDiff,
-  gitStage, gitCommit, gitPush, checkSystemCLIs,
+  gitStage, gitCommit, gitPush, checkSystemCLIs, hasReadyAgent,
   listTerminals, killTerminalById, getOrderDetail,
   submitOrderInput, getDevServerUrl, setDaemonToken,
   setDaemonUrl, bundledDashboard, docsSite,
@@ -442,8 +442,7 @@ export default function App() {
     }
     checkSystemCLIs().then(clis => {
       if (!Array.isArray(clis) || clis.length === 0) return;
-      const missing = clis.some(c => !c.installed);
-      if (missing) {
+      if (!hasReadyAgent(clis)) {
         setSetupOpen(true);
       } else {
         completionMap[setupSignature] = {
@@ -942,7 +941,7 @@ export default function App() {
   return (
     <div className="h-[100dvh] min-h-screen flex flex-col bg-bg-base overflow-hidden">
       {/* Nav */}
-      <nav className="h-[calc(56px+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] bg-bg-surface/95 border-b border-border-subtle flex items-center px-4 gap-3 shrink-0 z-10 backdrop-blur-sm">
+      <nav className="max-lg:flex-wrap max-lg:gap-1 max-lg:px-2 max-lg:py-1 max-lg:pt-[calc(4px+env(safe-area-inset-top))] lg:h-[calc(56px+env(safe-area-inset-top))] lg:pt-[env(safe-area-inset-top)] bg-bg-surface/95 border-b border-border-subtle flex items-center px-4 gap-3 shrink-0 z-10 backdrop-blur-sm">
         {/* Logo */}
         <div className="flex items-center gap-2.5 mr-1 shrink-0">
           <div className="w-8 h-8 rounded-lg bg-accent/15 border border-accent/30 flex items-center justify-center shrink-0">
@@ -956,14 +955,14 @@ export default function App() {
 
         {/* Mode / dashboard navigation */}
         {path.startsWith('/dashboard') ? (
-          <div className="flex items-center gap-1 bg-bg-base rounded-xl p-1 border border-border-subtle">
+          <div className="flex min-w-0 overflow-x-auto max-lg:order-last max-lg:w-full items-center gap-1 bg-bg-base rounded-xl p-1 border border-border-subtle">
             <ModeBtn active={isDashboardHome} onClick={() => navigate('/dashboard')} icon={<Layers size={12} />} label="Dashboard" />
             <ModeBtn active={dashboardSection === 'chat'} onClick={() => navigate('/dashboard/chat')} icon={<Layers size={12} />} label="Chat" />
             <ModeBtn active={dashboardSection === 'build'} onClick={() => navigate('/dashboard/build')} icon={<Sparkles size={12} />} label="Build" />
             <ModeBtn active={dashboardSection === 'code'} onClick={() => navigate('/dashboard/code')} icon={<Code2 size={12} />} label="Code" />
           </div>
         ) : (
-          <div className="flex items-center gap-1 bg-bg-base rounded-xl p-1 border border-border-subtle">
+          <div className="flex min-w-0 overflow-x-auto max-lg:order-last max-lg:w-full items-center gap-1 bg-bg-base rounded-xl p-1 border border-border-subtle">
             <ModeBtn active={mode === 'simple'} onClick={() => setMode('simple')} icon={<Layers size={12} />} label="Chat" />
             <ModeBtn active={mode === 'builder'} onClick={() => setMode('builder')} icon={<Sparkles size={12} />} label="Build" />
             <ModeBtn active={mode === 'pro'} onClick={() => setMode('pro')} icon={<Code2 size={12} />} label="Code" />
@@ -1226,7 +1225,7 @@ export default function App() {
 
       {/* Onboarding Checklist (only on dashboard) */}
       <Suspense fallback={null}>
-        <OnboardingChecklist workspaceOnline={workspaceOnline} devServerUrl={devServerUrl} />
+        {path === '/dashboard' && <OnboardingChecklist workspaceOnline={workspaceOnline} devServerUrl={devServerUrl} />}
       </Suspense>
 
       <KeyboardShortcuts open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
@@ -1240,13 +1239,13 @@ function ModeBtn({ active, onClick, icon, label }) {
     <button
       onClick={onClick}
       className={cn(
-        'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-ui font-medium transition-all',
+        'flex shrink-0 max-lg:grow justify-center items-center gap-1.5 px-2 lg:px-3 py-1.5 rounded-lg text-xs font-ui font-medium transition-all',
         active
           ? 'bg-accent/12 text-accent border border-accent/25'
           : 'text-text-faint hover:text-text-sec hover:bg-bg-elevated/60',
       )}
     >
-      {icon}
+      <span className="hidden sm:inline">{icon}</span>
       {label}
     </button>
   );

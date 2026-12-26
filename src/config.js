@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, copyFileSync, statSyn
 import { homedir } from 'os';
 import { join, dirname } from 'path';
 import { execSync } from 'child_process';
-import { tools, whichBinary } from './agents/runtime.js';
+import { priority, resolveAgentBinary, tools, whichBinary } from './agents/runtime.js';
 import { parse as parseYaml } from 'yaml';
 import { fileURLToPath } from 'url';
 
@@ -125,11 +125,7 @@ export function loadAgentDefinition(filePath) {
     let agentAvailable = false;
     if (isAgentWrapper) {
         if (meta.uses_tool === 'auto') {
-            // Available if any headless tool is installed — check all supported providers
-            agentAvailable = !!whichBinary('gemini') || !!whichBinary('codex') || !!whichBinary('copilot') || !!whichBinary('claude')
-                || !!whichBinary('kiro-cli') || !!whichBinary('aider') || !!process.env.OPENAI_API_KEY
-                || !!process.env.ANTHROPIC_API_KEY || !!process.env.GROQ_API_KEY
-                || !!process.env.OPENROUTER_API_KEY || !!process.env.GEMINI_API_KEY;
+            agentAvailable = priority.some(resolveAgentBinary);
         } else {
             agentAvailable = !!whichBinary(meta.uses_tool);
         }

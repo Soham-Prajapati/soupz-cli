@@ -282,11 +282,10 @@ const CATEGORY_PREFERRED_SPECIALIST = {
 /**
  * Pick the first available agent from a preference list.
  * @param {string[]} preferenceList - ordered agent ids
- * @param {Set<string>} availSet - available agent ids (empty = all available)
+ * @param {Set<string>} availSet - available agent ids
  * @returns {string|null}
  */
 function pickFirstAvailable(preferenceList, availSet) {
-  if (availSet.size === 0) return preferenceList[0] || null;
   for (const id of preferenceList) {
     if (availSet.has(id)) return id;
   }
@@ -331,7 +330,7 @@ export function selectAgentLocally(prompt, availableAgents, requestedAgent) {
   // Score all CLI agents — multiply keyword score by learned weight boost
   // Filter out agents that should be deprioritized or are cooling down from rate limits
   const agentScores = CLI_AGENTS
-    .filter(a => availSet.size === 0 || availSet.has(a.id))
+    .filter(a => availSet.has(a.id))
     .filter(a => !shouldDeprioritize(a.id, category, prompt))
     .filter(a => !isAgentCoolingDown(a.id))
     .map(a => ({
@@ -345,7 +344,7 @@ export function selectAgentLocally(prompt, availableAgents, requestedAgent) {
 
   if (agentScores.length === 0) {
     // No agents available after filtering — try without deprioritization
-    const anyAvailable = CLI_AGENTS.filter(a => availSet.size === 0 || availSet.has(a.id));
+    const anyAvailable = CLI_AGENTS.filter(a => availSet.has(a.id));
     if (anyAvailable.length > 0) {
       cliAgent = anyAvailable[0].id;
       fallbackReason = `Only ${anyAvailable[0].name} available`;
@@ -373,7 +372,7 @@ export function selectAgentLocally(prompt, availableAgents, requestedAgent) {
   }
 
   // Power mode: if Claude Code available and task is architecture/security/refactoring/complex, prefer it
-  if ((availSet.size === 0 || availSet.has('claude-code')) &&
+  if (availSet.has('claude-code') &&
       ['architecture', 'security', 'refactoring', 'complex'].some(k => prompt.toLowerCase().includes(k))) {
     const powerMode = typeof window !== 'undefined' && localStorage.getItem('soupz_power_mode') === 'true';
     if (powerMode) cliAgent = 'claude-code';
@@ -387,96 +386,8 @@ export function selectAgentLocally(prompt, availableAgents, requestedAgent) {
   return result;
 }
 
-// ---------------------------------------------------------------------------
-// 5. selectAgentWithDaemon + getAutoSelection
-// ---------------------------------------------------------------------------
-
-const DAEMON_URL = 'http://localhost:7533';
-
-/**
- * Use daemon's /api/classify endpoint (deterministic reasoned classification).
- * @param {string} prompt
- * @param {string[] | Record<string,boolean>} availableAgents
- * @returns {Promise<{ cliAgent: string, specialist: string, method: string } | null>}
- */
-export async function selectAgentWithDaemon(prompt, availableAgents) {
-  const availSet = resolveAvailableSet(availableAgents);
-  const agentList = [...availSet].filter(Boolean);
-  if (!agentList.length) return null;
-
-  try {
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(), 4000);
-    const res = await fetch(`${DAEMON_URL}/api/classify`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, availableAgents: agentList }),
-      signal: controller.signal,
-    });
-    if (res.ok) {
-      const data = await res.json();
-      return {
-        cliAgent: data.cliAgent,
-        specialist: data.specialist,
-        method: data.method,
-        confidence: data.confidence,
-        justification: data.justification,
-      };
-    }
-  } catch { /* fall through */ }
-
-  return null; // signal: use local fallback
-}
-
-/**
- * Main entry point for auto agent selection.
- * @param {string} prompt
- * @param {string[] | Record<string,boolean>} availableAgents
- * @returns {Promise<{ cliAgent: string, specialist: string, method: string }>}
- */
-export async function getAutoSelection(prompt, availableAgents) {
-  // 1. Try daemon classify (deterministic scorecard with runtime-ready filtering)
-  const daemonResult = await selectAgentWithDaemon(prompt, availableAgents);
-  if (daemonResult) return daemonResult;
-
-  // 2. Local keyword matching (includes fallback logic for limited agents)
-  const result = selectAgentLocally(prompt, availableAgents);
-  return { ...result, method: 'local' };
-}
-
-/**
- * Get a human-readable summary of available agents for display.
- * @param {Record<string,boolean>} availability
- * @returns {{ available: string[], missing: string[], suggestion: string }}
- */
-export function getAgentSummary(availability) {
-  const available = [];
-  const missing = [];
-  for (const agent of CLI_AGENTS) {
-    if (availability[agent.id]) {
-      available.push(agent.name);
-    } else {
-      missing.push(agent.name);
-    }
-  }
-
-  let suggestion = '';
-  if (available.length === 0) {
-    suggestion = 'No agents detected. Install Gemini CLI (free) with: npm install -g @google/gemini-cli';
-  } else if (available.length === 1) {
-    suggestion = `Only ${available[0]} is available. Install more agents for smarter routing.`;
-  }
-
-  return { available, missing, suggestion };
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 /**
  * Normalise availableAgents (array or object) to a Set of agent id strings.
- * An empty Set means "treat all agents as available".
  * @param {string[] | Record<string,boolean> | undefined} availableAgents
  * @returns {Set<string>}
  */

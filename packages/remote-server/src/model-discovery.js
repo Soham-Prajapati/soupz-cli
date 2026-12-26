@@ -36,12 +36,4 @@ export function categorizeModels(models) {
     };
 }
 
-export function selectModelForTask(agentId, taskType) {
-    const cached = modelCache.get(agentId);
-    if (!cached) return null;
-    const cat = categorizeModels(cached.models);
-    return cat[taskType] || cat.fast || null;
-}
-
 export function clearModelCache() { modelCache.clear(); }
-export function getModelCache() { return Object.fromEntries(modelCache); }

@@ -1,10 +1,20 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import os from 'node:os';
 import { once } from 'node:events';
 import WebSocket from 'ws';
+
+// HOME-dependent npm shims need the original PATH and HOME, including for nested npm runs.
+function runNpm(args, timeout) {
+  return execFileSync('npm', args, {
+    env: { ...process.env, ...inject('npmEnv') },
+    timeout,
+    killSignal: 'SIGKILL',
+    stdio: 'pipe',
+  });
+}
 
 const build = 'packages/dashboard/build';
 const project = resolve('packages/dashboard/public/docs');
@@ -16,7 +26,7 @@ describe('Packaged dashboard', () => {
   beforeAll(async () => {
     // A fresh checkout has no generated files. Exercise the release build before previewing the tarball.
     if (!existsSync(`${build}/index.html`)) {
-      execFileSync('npm', ['run', 'build:dashboard'], { stdio: 'pipe' });
+      runNpm(['run', 'build:dashboard'], 110000);
     }
     vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
     vi.stubEnv('SOUPZ_TUNNEL_URL', '');
@@ -44,7 +54,7 @@ describe('Packaged dashboard', () => {
   });
 
   it('packs the built HTML and its assets without dashboard sources, state or speech models', () => {
-    const [pack] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--ignore-scripts', '--json']));
+    const [pack] = JSON.parse(runNpm(['pack', '--dry-run', '--ignore-scripts', '--json'], 25000));
     const paths = pack.files.map(f => f.path).filter(path => path.startsWith('packages/dashboard/'));
     expect(paths).toContain(`${build}/index.html`);
     expect(paths.some(path => /\/assets\/index-.*\.js$/.test(path))).toBe(true);

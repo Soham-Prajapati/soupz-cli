@@ -9,20 +9,14 @@ export { getAgentRuntimeReadiness, resolveAgentBinary };
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { createServer } from 'http';
-import { createRequire } from 'module';
+import { loadTerminal } from './terminal-runtime.js';
 import { fileURLToPath } from 'url';
 import { dirname, join, resolve, relative } from 'path';
 import { createClient } from '@supabase/supabase-js';
 import os from 'os';
 import { execSync, spawn } from 'child_process';
 
-// node-pty is optional — terminal feature won't work if not installed
-let pty = null;
-try {
-    const require = createRequire(import.meta.url);
-    pty = require('node-pty');
-} catch { /* terminal feature unavailable */ }
-export { pty };
+export const { pty, terminalError } = loadTerminal();
 
 // ─── Paths ───────────────────────────────────────────────────────────────────
 

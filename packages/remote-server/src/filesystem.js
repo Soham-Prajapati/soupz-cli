@@ -9,7 +9,7 @@ import {
     app,
     ctx,
     requireAuth,
-    pty,
+    pty, terminalError,
     REPO_ROOT,
     IGNORED_DIRS,
     MAX_FILE_SIZE,
@@ -171,19 +171,24 @@ app.get('/terminals', requireAuth, (req, res) => {
 
 // AUTHENTICATED: Create terminal
 app.post('/terminal', requireAuth, (req, res) => {
-    if (!pty) return res.status(503).json({ error: 'Terminal unavailable (node-pty not installed)' });
+    if (!pty) return res.status(503).json({ error: terminalError });
     if (terminals.size >= MAX_TERMINALS) {
         return res.status(429).json({ error: `Maximum ${MAX_TERMINALS} terminals allowed` });
     }
     const id = nextTerminalId();
     const shell = process.env.SHELL || (os.platform() === 'win32' ? 'powershell.exe' : 'bash');
-    const proc = pty.spawn(shell, [], {
-        name: 'xterm-256color',
-        cols: 80,
-        rows: 24,
-        cwd: REPO_ROOT,
-        env: process.env,
-    });
+    let proc;
+    try {
+        proc = pty.spawn(shell, [], {
+            name: 'xterm-256color',
+            cols: 80,
+            rows: 24,
+            cwd: REPO_ROOT,
+            env: process.env,
+        });
+    } catch (err) {
+        return res.status(500).json({ error: err.message });
+    }
 
     const terminal = { id, proc, buffer: [], listeners: new Set(), createdAt: Date.now(), lastActivity: Date.now() };
 
