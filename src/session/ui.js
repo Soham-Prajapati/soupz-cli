@@ -1,3 +1,4 @@
+import { localModels, getAgentRuntimeReadiness } from '../agents/runtime.js';
 import chalk from 'chalk';
 import fs from 'fs';
 import path from 'path';
@@ -36,6 +37,7 @@ export const COMMANDS = [
     { cmd: '/kitchen',    desc: 'List kitchens (AI cooking stations)', icon: '🍳', cat: 'cooking' },
     { cmd: '/chefs',      desc: 'List all chefs (personas)', icon: '👨‍🍳', cat: 'cooking' },
     { cmd: '/station',    desc: 'Switch station: /station copilot', icon: '🍳', cat: 'cooking' },
+    { cmd: '/raw',        desc: 'Show the last tool log', icon: '📄', cat: 'cooking' },
     { cmd: '/utensil',    desc: 'Switch utensil (AI model): /utensil <model>', icon: '🔪', cat: 'cooking' },
     { cmd: '/auto',       desc: 'Full auto — best station + chef decides', icon: '🎯', cat: 'cooking' },
     { cmd: '/chain',      desc: 'Chain chefs: /chain designer→researcher "prompt"', icon: '🔗', cat: 'cooking' },
@@ -391,15 +393,9 @@ export const UIMixin = {
 
         if (input.startsWith('/utensil ') || input.startsWith('/model ')) {
             const prefix = input.startsWith('/utensil ') ? input.slice(9).toLowerCase() : input.slice(7).toLowerCase();
-            let allModels = [];
-            if (!this.activeTool || this.activeTool === 'gemini') {
-                allModels.push({ id: 'gemini-2.5-flash', desc: '0.1x (FAST)', tool: 'gemini', icon: '🔮' });
-                allModels.push({ id: 'gemini-2.5-pro', desc: '1x (SMART)', tool: 'gemini', icon: '🔮' });
-            }
-            if (!this.activeTool || this.activeTool === 'copilot') {
-                allModels.push({ id: 'gpt-5.1-codex', desc: '1x', tool: 'copilot', icon: '🐙' });
-                allModels.push({ id: 'gpt-4.1-mini', desc: '0x (FREE)', tool: 'copilot', icon: '🐙' });
-            }
+            const allModels = this.registry.headless()
+                .filter(a => !this.activeTool || this.activeTool === a.id)
+                .flatMap(a => localModels(a.id).map(id => ({ id, tool: a.id, icon: a.icon, desc: a.name })));
             const models = allModels
                 .filter((m) => !prefix || m.id.toLowerCase().startsWith(prefix) || m.id.toLowerCase().includes(prefix))
                 .map((m) => ({
@@ -479,12 +475,13 @@ export const UIMixin = {
     },
 
     showToolAgents() {
-        const all = this.registry.list().filter((a) => a.type !== 'persona');
+        const all = this.registry.list().filter(a => a.headless);
         const cnt = this.getPersonas().length;
         console.log(chalk.bold('\n  🍳 The Kitchen (Cooking Stations)'));
         console.log(chalk.dim(`  ${cnt} chefs ready to cook. /tool <id> to pick station\n`));
         for (const a of all) {
-            const s = a.available ? chalk.green('✔') : chalk.red('✖');
+            const state = getAgentRuntimeReadiness(a.id);
+            const s = state.ready ? chalk.green('✔') : chalk.red('✖ ' + state.hint);
             const active = this.activeTool === a.id ? chalk.hex('#FFD93D')(' ← active station') : '';
             console.log(`  ${s} ${a.icon} ${chalk.bold(a.id.padEnd(12))} ${chalk.dim(a.name)}${active}`);
         }

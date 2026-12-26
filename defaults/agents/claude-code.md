@@ -6,7 +6,7 @@ color: "#D97706"
 binary: claude
 headless: true
 description: "Claude Code CLI — complex reasoning, code generation, architecture, multi-file editing"
-output_format: text
+output_format: stream-json
 capabilities:
   - code
   - reasoning
@@ -26,10 +26,10 @@ routing_keywords:
   - debug hard
   - plan
   - analyze codebase
-auth_command: "claude auth"
+auth_command: "claude auth login"
 logout_command: "claude auth logout"
-status_command: "claude --version"
-build_args: ["--print", "{prompt}"]
+status_command: "claude auth status --json"
+build_args: ["-p", "--verbose", "--output-format", "stream-json", "--include-partial-messages", "{prompt}"]
 grade: 95
 usage_count: 0
 ---

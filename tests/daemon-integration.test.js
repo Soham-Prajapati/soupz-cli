@@ -1,3 +1,4 @@
+import { useFakeTools } from './fake-tools.js';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { resolve } from 'path';
 import { fileURLToPath } from 'url';
@@ -15,6 +16,7 @@ let sessionToken;
 const PORT = 17533; // Use a non-default port to avoid conflicts
 
 describe('Daemon Integration', () => {
+  useFakeTools();
   beforeAll(async () => {
     // Dynamic import to handle ESM
     const mod = await import(resolve(ROOT, 'packages/remote-server/src/index.js'));
@@ -298,7 +300,7 @@ describe('Daemon Integration', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'explicit-routing-test-cleanup' }),
       }).catch(() => {});
-    }, 15000); // spawns a real agent process — the 5s default is not enough
+    }, 15000);
   });
 
   // --- System Endpoints ---

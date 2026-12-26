@@ -102,6 +102,7 @@ export default function CoreConsole({ workspace }) {
       return CORE_AGENTS.filter(a => a.id !== 'auto').map(a => a.id);
     }
   });
+  const [agentNotice, setAgentNotice] = useState('');
   const [orderStatus, setOrderStatus] = useState('idle');
   const [orderEventCount, setOrderEventCount] = useState(0);
   const [workerStatus, setWorkerStatus] = useState({});
@@ -593,6 +594,7 @@ export default function CoreConsole({ workspace }) {
     setRunning(true);
     setOutput('');
     setLastOrderId(null);
+    setAgentNotice('');
     setOrderStatus('queued');
     setOrderEventCount(0);
     setWorkerStatus({});
@@ -666,6 +668,10 @@ export default function CoreConsole({ workspace }) {
 
       const events = Array.isArray(detail.events) ? detail.events : [];
       setOrderStatus(detail.status || 'unknown');
+      const route = detail.fallback
+        ? `Auto → ${detail.fallback.from} failed (${detail.fallback.message}). Retried with ${detail.runAgent}`
+        : detail.agent === 'auto' && detail.runAgent ? `Auto → ${detail.runAgent}` : '';
+      setAgentNotice(detail.waiting ? `${route} Still waiting for ${detail.runAgent}. You can cancel.` : route);
       setOrderEventCount(events.length);
       setRunning(detail.status === 'queued' || detail.status === 'running' || detail.status === 'waiting_input');
       const selected = events.find((e) => e.type === 'route.selected');
@@ -1132,7 +1138,7 @@ export default function CoreConsole({ workspace }) {
               value={selectedModel || ''}
               onChange={val => {
                 if (val === '__custom__') {
-                  const custom = window.prompt('Enter model ID for this agent (for example: gemini-3.1-pro-preview)');
+                  const custom = window.prompt('Enter model ID for this agent');
                   const next = String(custom || '').trim();
                   if (next) saveAgentModelPreference(agentId, next);
                   return;
@@ -1142,6 +1148,7 @@ export default function CoreConsole({ workspace }) {
               options={[
                 { value: '', label: 'default (agent CLI default)' },
                 { value: '__custom__', label: 'custom model ID…' },
+                ...(selectedModel && !modelOptionsByAgent[agentId]?.some(m => m.id === selectedModel) ? [{ value: selectedModel, label: selectedModel }] : []),
                 ...(modelOptionsByAgent[agentId] || []).map(m => ({ value: m.id, label: m.name || m.id }))
               ]}
             />
@@ -1332,6 +1339,7 @@ export default function CoreConsole({ workspace }) {
             {online ? 'Daemon online' : 'Daemon offline. Run npx soupz-cli.'}
             {lastOrderId ? ` • Order ${lastOrderId}` : ''}
             {buildMode === 'deep' ? ' • mode: parallel orchestration' : ' • mode: single-agent'}
+            {agentNotice}
             {lastOrderId ? ` • status: ${orderStatus}` : ''}
             {lastOrderId ? ` • events: ${orderEventCount}` : ''}
           </div>

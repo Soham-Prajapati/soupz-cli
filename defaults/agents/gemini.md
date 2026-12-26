@@ -22,9 +22,7 @@ routing_keywords:
   - what is
   - how does
   - why
-auth_command: "gemini auth"
-logout_command: "gemini auth revoke"
-status_command: "gemini auth status"
+auth_command: "gemini"
 build_args: ["-p", "{prompt}", "--output-format", "stream-json", "--yolo"]
 grade: 50
 usage_count: 0

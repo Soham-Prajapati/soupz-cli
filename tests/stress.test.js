@@ -1,3 +1,4 @@
+import { useFakeTools } from './fake-tools.js';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { resolve } from 'path';
 
@@ -9,6 +10,7 @@ let BASE_URL;
 const PORT = 17535;
 
 describe('Stress Tests', () => {
+  useFakeTools();
   beforeAll(async () => {
     const mod = await import(resolve(ROOT, 'packages/remote-server/src/index.js'));
     startRemoteServer = mod.startRemoteServer || mod.default;

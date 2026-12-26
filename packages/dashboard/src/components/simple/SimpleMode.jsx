@@ -8,7 +8,6 @@ import {
 import { cn } from '../../lib/cn';
 import { CLI_AGENTS, SPECIALISTS, BUILD_MODES, getAgentById } from '../../lib/agents';
 import { SKILLS, detectSkill, applySkill, getSkillById } from '../../lib/skills';
-import { getAutoSelection } from '../../lib/routing';
 import { checkAgentAvailability, cancelOrder, getDevServerUrl, getAgentModels } from '../../lib/daemon';
 import { detectTeamTrigger, getTeamById, createTeamPlan, executeTeam, getSubAgentById } from '../../lib/teams';
 import TeamExecutionCard from '../shared/TeamExecutionCard';
@@ -525,21 +524,8 @@ export default function SimpleMode({ daemon, compact = false, filePaths = [] }) 
     if (!text || isStreaming) return;
     setInput('');
     
-    let effectiveAgentId = agentId;
-    let autoLabel = null;
-
-    if (agentId === 'auto') {
-      try {
-        const avail = await checkAgentAvailability();
-        const availMap = avail?.simple || avail;
-        const { cliAgent, fallbackReason } = await getAutoSelection(text, availMap, true);
-        effectiveAgentId = cliAgent;
-        autoLabel = `Auto → ${getAgentById(cliAgent)?.name || cliAgent}${fallbackReason ? ` (${fallbackReason})` : ''}`;
-      } catch {
-        effectiveAgentId = 'gemini';
-        autoLabel = 'Auto → Gemini (fallback)';
-      }
-    }
+    const effectiveAgentId = agentId;
+    const autoLabel = null;
 
     // Check for team trigger — show plan preview instead of executing immediately
     const teamTrigger = detectTeamTrigger(text);
@@ -577,6 +563,15 @@ export default function SimpleMode({ daemon, compact = false, filePaths = [] }) 
         const requestPayload = {
           prompt: promptForDaemon,
           agentId: effectiveAgentId,
+          allowedAgents: agentId === 'auto' ? enabledAgents : undefined,
+          onOrder: order => {
+            setCurrentOrderId(order.id);
+            const route = order.fallback
+              ? `Auto → ${order.fallback.from} failed (${order.fallback.message}). Retrying with ${order.runAgent}`
+              : agentId === 'auto' && order.runAgent ? `Auto → ${order.runAgent}` : '';
+            const label = order.waiting ? `${route} Still waiting for ${order.runAgent}. You can stop this run.` : route;
+            setMessages(prev => prev.map(m => m.id === aiMsg.id ? { ...m, agentId: order.runAgent || m.agentId, autoLabel: label } : m));
+          },
           buildMode,
           modelTier,
           selectedModel: agentModelPrefs?.[effectiveAgentId] || undefined,
@@ -590,13 +585,12 @@ export default function SimpleMode({ daemon, compact = false, filePaths = [] }) 
           if (typeof specialist.maxTokens === 'number') requestPayload.maxTokens = specialist.maxTokens;
         }
 
-        const orderId = await daemon.sendPrompt(requestPayload, chunk => {
+        await daemon.sendPrompt(requestPayload, chunk => {
           setMessages(prev => prev.map(m => m.id === aiMsg.id ? { ...m, content: m.content + chunk } : m));
         });
-        setCurrentOrderId(orderId);
       }
     } catch (err) {
-      setMessages(prev => prev.map(m => m.id === aiMsg.id ? { ...m, content: `Error: ${err.message}` } : m));
+      setMessages(prev => prev.map(m => m.id === aiMsg.id ? { ...m, content: m.content + `Error: ${err.message}` } : m));
     } finally {
       setMessages(prev => prev.map(m => m.id === aiMsg.id ? { ...m, streaming: false } : m));
       setIsStreaming(false);
@@ -900,7 +894,7 @@ export default function SimpleMode({ daemon, compact = false, filePaths = [] }) 
                       </button>
                       <button
                         onClick={() => {
-                          const custom = window.prompt('Enter model ID for this agent (for example: gemini-3.1-pro-preview)');
+                          const custom = window.prompt('Enter model ID for this agent');
                           const next = String(custom || '').trim();
                           if (next) saveAgentModel(agentId, next);
                           setModelOpen(false);
