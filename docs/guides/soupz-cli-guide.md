@@ -1,4 +1,4 @@
-# Soupz CLI v0.2.0 — source-checkout guide
+# Soupz CLI v0.3.0 guide
 
 Soupz CLI starts a local daemon and interactive REPL that route work to AI
 provider CLIs already installed on this computer. It is an orchestration and
@@ -6,9 +6,8 @@ transport layer, not an AI model.
 
 ## Availability
 
-Soupz CLI is currently source-only. The `soupz-cli` npm package, Homebrew
-formula, and intended public repository are not published, so registry install
-and public clone commands are not supported yet.
+Install with `npm install -g soupz-cli`, or run once with `npx soupz-cli`.
+There is no Homebrew formula.
 
 From an existing checkout:
 

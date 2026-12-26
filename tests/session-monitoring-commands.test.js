@@ -192,7 +192,7 @@ describe('REPL help', () => {
 
     Session.prototype.showVersion();
 
-    expect(log.mock.calls.flat().join('\n')).toContain('soupz-cli v0.2.0');
+    expect(log.mock.calls.flat().join('\n')).toContain('soupz-cli v0.3.0');
     log.mockRestore();
   });
 

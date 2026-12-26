@@ -1,6 +1,6 @@
 {
   "name": "soupz-remote-server",
-  "version": "0.2.0-alpha",
+  "version": "0.3.0",
   "description": "Remote access server for Soupz CLI — enables mobile IDE and browser extension connectivity",
   "type": "module",
   "main": "src/index.js",

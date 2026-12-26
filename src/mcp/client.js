@@ -110,7 +110,7 @@ export class MCPClient extends EventEmitter {
             this._send(conn, 'initialize', {
                 protocolVersion: '2024-11-05',
                 capabilities: {},
-                clientInfo: { name: 'soupz-cli', version: '0.2.0' },
+                clientInfo: { name: 'soupz-cli', version: '0.3.0' },
             }).then(result => {
                 // Send initialized notification
                 this._notify(conn, 'notifications/initialized', {});
