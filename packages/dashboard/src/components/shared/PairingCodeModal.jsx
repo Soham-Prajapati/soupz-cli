@@ -4,10 +4,10 @@ import { ShareCodeView } from '../connect/ConnectPage.jsx';
 import * as daemonApi from '../../lib/daemon.js';
 import { OVERLAY_Z } from '../../lib/overlayZ.js';
 
-const LOCAL_DAEMON_PORT = 7533;
 const DEFAULT_TTL = 300_000;
 
 export default function PairingCodeModal({ onClose, machineName }) {
+  const [connectUrl, setConnectUrl] = useState(null);
   const [code, setCode] = useState('');
   const [remainingMs, setRemainingMs] = useState(DEFAULT_TTL);
   const [expiresAt, setExpiresAt] = useState(null);
@@ -17,37 +17,26 @@ export default function PairingCodeModal({ onClose, machineName }) {
   const fetchCode = useCallback(async () => {
     setLoading(true);
     setError('');
-    const daemonUrl = typeof daemonApi.getDaemonUrl === 'function'
-      ? daemonApi.getDaemonUrl()
-      : localStorage.getItem('soupz_daemon_url')
-        || `http://localhost:${LOCAL_DAEMON_PORT}`;
-    const sources = Array.from(new Set([
-      daemonUrl,
-      localStorage.getItem('soupz_daemon_url'),
-      `http://localhost:${LOCAL_DAEMON_PORT}`,
-    ].filter(Boolean)));
-
-    for (const base of sources) {
-      try {
-        const endpoint = `${base.replace(/\/$/, '')}/pair/current`;
-        const res = await fetch(endpoint, { signal: AbortSignal.timeout(1500) });
-        if (!res.ok) continue;
-        const data = await res.json();
-        const raw = (data?.code || '').toString().replace(/[^A-Z0-9]/gi, '').slice(0, 9);
-        if (raw.length === 9) {
-          setCode(raw);
-          const ttl = (data?.expiresIn || 300) * 1000;
-          setExpiresAt(Date.now() + ttl);
-          setRemainingMs(ttl);
-          setLoading(false);
-          return;
-        }
-      } catch {
-        /* try next source */
+    const base = daemonApi.getDaemonUrl();
+    try {
+      const endpoint = `${base.replace(/\/$/, '')}/pair/current`;
+      const res = await fetch(endpoint, { signal: AbortSignal.timeout(1500) });
+      if (!res.ok) throw new Error('Pairing unavailable');
+      const data = await res.json();
+      const raw = (data?.code || '').toString().replace(/[^A-Z0-9]/gi, '').slice(0, 9);
+      if (raw.length === 9) {
+        setCode(raw);
+        setConnectUrl(data.remoteBaseUrl ? data.connectUrl : null);
+        const ttl = (data?.expiresIn || 300) * 1000;
+        setExpiresAt(Date.now() + ttl);
+        setRemainingMs(ttl);
+        setLoading(false);
+        return;
       }
+    } catch {
+      setError('Open the dashboard on your laptop to share a pairing code.');
     }
     setLoading(false);
-    setError('Unable to fetch a pairing code. Ensure the daemon is running.');
   }, []);
 
   useEffect(() => {
@@ -106,11 +95,12 @@ export default function PairingCodeModal({ onClose, machineName }) {
         ) : (
           <>
             <ShareCodeView
+              connectUrl={connectUrl}
               code={code}
               isComplete={code.length === 9}
               remainingMs={remainingMs}
             />
-            <div className="mt-4 flex items-center justify-between text-[11px] text-text-faint">
+            {connectUrl && <div className="mt-4 flex items-center justify-between text-[11px] text-text-faint">
               <button
                 onClick={fetchCode}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border-subtle hover:text-text-pri hover:border-border-mid"
@@ -118,7 +108,7 @@ export default function PairingCodeModal({ onClose, machineName }) {
                 <RefreshCw size={11} /> Refresh code
               </button>
               <span>Codes rotate automatically</span>
-            </div>
+            </div>}
           </>
         )}
       </div>

@@ -29,20 +29,19 @@ Landing copy should always include these three ideas above the fold.
 - Primary CTA shows command: npx soupz-cli.
 - Secondary CTA routes to docs/connect flow.
 
-### 2. Local Daemon Start
-- User runs npx soupz-cli.
-- Daemon starts on local port (default 7533).
-- Daemon generates 9-char one-time pairing code and QR.
-- Daemon also computes reachable targets (LAN/tunnel when available).
+### 2. Local Daemon Start and 3. Phone Pairing
 
-### 3. Pairing
-- User opens /code (or scans QR).
-- User enters code.
-- Backend validates code and issues daemon session token.
-- Frontend persists:
-  - daemon token
-  - daemon base URL (must be daemon endpoint, never website origin)
-  - hostname metadata
+Run `npx soupz-cli` **inside the project folder**. The daemon serves the dashboard, API and WebSocket at the same address. No Supabase account or separate web server is needed.
+
+| Device | Command | How to connect |
+| --- | --- | --- |
+| Laptop | `npx soupz-cli` | Open the printed address, normally `http://localhost:7533`. Local access signs you in automatically. |
+| Phone on trusted Wi-Fi | `npx soupz-cli --lan` | Scan the terminal QR. It opens the laptop’s LAN address over unencrypted HTTP. |
+| Phone on another network | `npx soupz-cli --cloud` | Scan the QR for the HTTPS tunnel. Keep the CLI and tunnel running. |
+
+Use `--port 8000` to change the port or `--no-open` to skip browser launch. Phone links contain a single-use, nine-character code valid for five minutes. To pair manually, open the printed phone address at `/code` and enter the latest code. Reloading the dashboard reuses the session until expiry or daemon restart. Keep links and codes private.
+
+The launch folder supplies files, git, terminals and agent runs. Starting in your home folder skips recursive indexing and watching. Select a project folder or restart from it. A folder without Git works too.
 
 ### 4. Post-Pair Connect
 - UI routes to /dashboard.
@@ -51,7 +50,7 @@ Landing copy should always include these three ideas above the fold.
 
 ### 5. Prompt Execution
 - User sends prompt from Chat/IDE/Core Console.
-- Dashboard sends POST /api/orders to daemon using stored daemon URL + token.
+- Dashboard sends POST /api/orders to daemon on the same origin with a token for remote sessions.
 - Streaming output returns over daemon WebSocket.
 - Order status events update UI panels.
 
@@ -78,7 +77,7 @@ Landing copy should always include these three ideas above the fold.
 4. Daemon WebSocket -> browser chunks/events
 
 ### Remote Path (paired web/phone)
-1. Browser uses stored daemon base URL from pairing.
+1. Browser uses the origin that served the dashboard.
 2. Token-auth REST/WebSocket to daemon.
 3. If direct path unavailable, controlled relay fallback can be used where configured.
 
@@ -106,13 +105,13 @@ Reload must never destroy active connection state when token/session is valid.
 Required persisted state:
 - daemon URL (validated daemon endpoint)
 - daemon token and issued-at metadata
-- workspace root selection
+- launch directory supplied by the daemon
 - chosen mode/theme/agent settings
 
 Required behavior:
 - On refresh, app rehydrates daemon URL + token before first health probe.
 - Transient availability probe failures do not overwrite last-known-good agent status.
-- Same-origin pairing responses must not replace daemon URL with website origin.
+- Ignore stale daemon origins when running the bundled dashboard.
 
 ## Terminal and Output UX Requirements
 

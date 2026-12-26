@@ -23,8 +23,9 @@ export { pty };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-export const REPO_ROOT = resolve(__dirname, '../../../');
-export const CLI_ENTRY = join(REPO_ROOT, 'bin/soupz.js');
+export const PACKAGE_ROOT = resolve(__dirname, '../../../');
+export const REPO_ROOT = process.cwd();
+export const CLI_ENTRY = join(PACKAGE_ROOT, 'bin/soupz.js');
 
 // ─── Supabase ─────────────────────────────────────────────────────────────────
 
@@ -50,7 +51,6 @@ export const ALLOWED_ORIGINS = new Set([
     'https://soupz.vercel.app',
     'http://localhost:7534', 'http://127.0.0.1:7534',   // dashboard dev server
     'http://localhost:5173', 'http://127.0.0.1:5173',   // vite default
-    'http://localhost:7533', 'http://127.0.0.1:7533',   // daemon default port
     ...(process.env.SOUPZ_APP_URL ? [process.env.SOUPZ_APP_URL.replace(/\/+$/, '')] : []),
     ...(process.env.SOUPZ_ALLOWED_ORIGINS || '')
         .split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean),
@@ -58,8 +58,11 @@ export const ALLOWED_ORIGINS = new Set([
 
 export function isAllowedOrigin(origin, allowTunnels = true) {
     if (!origin) return true;                       // non-browser caller
-    if (ALLOWED_ORIGINS.has(origin.replace(/\/+$/, ''))) return true;
+    if (ALLOWED_ORIGINS.has(origin)) return true;
+    if (['localhost', '127.0.0.1', '[::1]'].some(host =>
+        origin === new URL(`http://${host}:${ctx.activePort}`).origin)) return true;
     if (!allowTunnels) return false;
+    if (ctx.lanOrigins.has(origin)) return true;
     return [...getTunnelBaseUrls(), ctx.webTunnelUrl, ctx.webappBaseUrl].some(target => {
         if (!target) return false;
         try {
@@ -70,10 +73,10 @@ export function isAllowedOrigin(origin, allowTunnels = true) {
 }
 
 // Apply middleware BEFORE any module registers routes
-app.use(express.json());
 app.use((req, res, next) => {
     const origin = req.headers.origin;
     res.header('Vary', 'Origin');
+    res.header('Cache-Control', 'no-store');
     if (origin) {
         if (!isAllowedOrigin(origin)) {
             return res.status(403).json({ error: 'Origin not allowed' });
@@ -85,6 +88,8 @@ app.use((req, res, next) => {
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
 });
+
+app.use(express.json());
 
 export const server = createServer(app);
 export const tunnelServer = createServer(app);
@@ -107,7 +112,8 @@ export const ctx = {
     // Set by startRemoteServer; read by pairing + health
     activePort: DEFAULT_PORT,
     silentMode: false,
-    webappBaseUrl: process.env.SOUPZ_APP_URL || 'https://soupz.vercel.app',
+    webappBaseUrl: process.env.SOUPZ_APP_URL || null,
+    lanOrigins: new Set(),
     webTunnelUrl: null,
     // Managed by pairing.js
     currentPairingCode: null,

@@ -41,12 +41,11 @@ npm run dev -- --host 127.0.0.1 --port 7534
 3. Run build and tests:
 
 ```bash
-cd packages/dashboard && npm run build
-cd ../.. && npm test
+npm run build:dashboard
+npm test
 ```
 
-4. Scan pairing flow from phone camera with hosted route:
-- `https://soupz.vercel.app/code?code=...`
+4. Run `node bin/soupz.js --lan` on trusted Wi-Fi, scan the terminal QR with a phone and verify the dashboard survives a reload.
 
 ## Model Governance
 

@@ -2,11 +2,11 @@
 
 ## 1) Runtime Topology
 
-Soupz is a local-first system with a hosted control UI:
+The daemon serves the browser dashboard and its API together.
 
 - Dashboard: React + Vite web client (browser/phone)
 - Daemon: Express + WebSocket server (runs on user machine)
-- Relay: Supabase Realtime bridge (for remote transport)
+- Relay: Optional Supabase Realtime bridge
 - Providers: Gemini, Codex/Copilot, Claude Code, Kiro
 
 ```text
@@ -28,7 +28,7 @@ CLI Agent Process -> Order Events -> WebSocket Stream -> Dashboard UI
 ## 3) Pairing and Session Bootstrapping
 
 - Daemon generates one-time 9-character pairing code.
-- QR/deep-link points to hosted connect route: `/code?code=...&remote=...`.
+- Localhost signs in automatically. The phone QR opens `/code` on the LAN or tunnel origin.
 - Browser validates code (`/api/pair` or `/pair/validate`) and stores token.
 - Token is reused for daemon REST + WS auth.
 

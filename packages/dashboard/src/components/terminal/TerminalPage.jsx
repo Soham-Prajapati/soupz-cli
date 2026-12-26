@@ -3,7 +3,7 @@ import { Terminal } from 'xterm';
 import { FitAddon } from 'xterm-addon-fit';
 import 'xterm/css/xterm.css';
 import { useThemeVars } from '../../hooks/useThemeVars';
-import { getDaemonWsUrl } from '../../lib/daemon';
+import { bundledDashboard, getDaemonUrl, getDaemonWsUrl } from '../../lib/daemon';
 
 export default function TerminalPage() {
   const [connected, setConnected] = useState(false);
@@ -32,7 +32,7 @@ export default function TerminalPage() {
   }, []);
 
   const token = getParam('token');
-  const remote = getParam('remote');
+  const remote = !bundledDashboard && getParam('remote');
 
   // 2. Validate Token
   useEffect(() => {
@@ -46,13 +46,7 @@ export default function TerminalPage() {
       }
 
       // Build target base URL from remote or use default daemon URL logic
-      let baseUrl = 'http://localhost:7533';
-      if (remote) {
-        baseUrl = remote.startsWith('http') ? remote : `http://${remote}`;
-      } else if (typeof window !== 'undefined') {
-        const stored = localStorage.getItem('soupz_daemon_url') || sessionStorage.getItem('soupz_daemon_url_session');
-        if (stored) baseUrl = stored;
-      }
+      const baseUrl = remote ? (remote.startsWith('http') ? remote : `http://${remote}`) : getDaemonUrl();
 
       try {
         const res = await fetch(`${baseUrl}/api/terminal/validate`, {

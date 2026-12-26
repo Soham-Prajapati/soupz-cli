@@ -17,13 +17,15 @@ Ensure `package.json` has these fields:
   "bin": {
     "soupz-cli": "./bin/soupz.js"
   },
-  "repository": { "type": "git", "url": "git+https://github.com/soupz/cli.git" },
-  "bugs": { "url": "https://github.com/soupz/cli/issues" },
-  "homepage": "https://github.com/soupz/cli#readme",
-  "files": ["bin/", "src/", "defaults/", "scripts/", "docs/", "README.md", "LICENSE"],
+  "repository": { "type": "git", "url": "git+https://github.com/Soham-Prajapati/soupz-cli.git" },
+  "bugs": { "url": "https://github.com/Soham-Prajapati/soupz-cli/issues" },
+  "homepage": "https://github.com/Soham-Prajapati/soupz-cli#readme",
+  "files": ["bin/soupz.js", "src/", "defaults/", "packages/remote-server/package.json", "packages/remote-server/src/", "packages/dashboard/build/", "README.md", "LICENSE"],
   "engines": { "node": ">=18" }
 }
 ```
+
+The root `prepack` hook runs `npm run build:dashboard`. Verify `packages/dashboard/build/index.html` and its assets in the tarball.
 
 ### Publish
 
@@ -71,8 +73,8 @@ gh release create v0.1.0-alpha --title "v0.1.0-alpha" --notes "Initial alpha rel
 Users can then:
 ```bash
 # Clone and install
-git clone https://github.com/soupz/cli.git
-cd cli && npm install && npm link
+git clone https://github.com/Soham-Prajapati/soupz-cli.git
+cd soupz-cli && npm install && npm run build:dashboard && npm link
 ```
 
 ---

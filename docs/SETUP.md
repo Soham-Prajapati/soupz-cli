@@ -10,43 +10,25 @@ Get Soupz running on your machine and connected to the web dashboard.
   - **Gemini** (free): `npm install -g @google/gemini-cli`
   - **Copilot**: `npm install -g @copilot/cli`
   - **Kiro**: Local LLM alternative
-- Supabase project (credentials below)
+- Optional Supabase project for a separately hosted dashboard
 
-## 1. Local Development
+## 1. Start in your project folder
 
-### Start the dev stack
+Run `npx soupz-cli` and open the printed localhost address. For phone access scan the terminal QR from `npx soupz-cli --lan` on trusted Wi-Fi (unencrypted) or `npx soupz-cli --cloud` from anywhere. No separate dashboard server or Supabase configuration is needed.
 
-```bash
-cd /path/to/soupz-cli
-npm run dev:web
-```
-
-This starts both:
-- **Daemon** on port 7533 (handles agent spawning, file operations, git, terminal)
-- **Vite dev server** on port 7534 (web app)
-
-The daemon generates a 9-character pairing code. Enter this code at `soupz.vercel.app/code` to pair your browser.
-
-Notes:
-- `npm run dev:web` now has resilient startup behavior. If bootstrap token creation fails, it continues in local no-token mode instead of exiting.
-- Pair validation compatibility checks include both `/pair/validate` and `/api/pair`.
-- Tunnel provider is configurable. Default is auto mode: if a Tailscale URL is configured it is used, otherwise Cloudflare quick tunnel is used.
-- Set `SOUPZ_TUNNEL_PROVIDER=cloudflare|tailscale|auto`.
-- For Tailscale, set `SOUPZ_TAILSCALE_DAEMON_URL` (or `SOUPZ_TUNNEL_URL`) to your Funnel URL.
-- Set `SOUPZ_ENABLE_FREE_TUNNELS=0` to disable all auto tunnel setup.
-- Cloudflare is optional for hosted dashboard usage. It is only needed when your phone is on a different network and must reach your local daemon or local dev server directly without manual port forwarding.
+For development in this checkout run `npm run build:dashboard` before `node bin/soupz.js`. The optional Vite development stack is available via `SOUPZ_ENABLE_FREE_TUNNELS=0 npm run dev:web`.
 
 ### Individual processes
 
 ```bash
-# Terminal 1: Daemon only
+# Terminal 1: Daemon with bundled dashboard
 npx soupz-cli
 
 # Terminal 2: Web app dev server
 cd packages/dashboard && npm run dev
 ```
 
-## 2. Supabase Configuration
+## 2. Optional Supabase configuration for separate hosting
 
 ### Create OAuth credentials
 
@@ -161,7 +143,7 @@ SOUPZ_TUNNEL_PROVIDER=auto
 
 # Optional: Tailscale Funnel URLs when provider=tailscale
 SOUPZ_TAILSCALE_DAEMON_URL=https://<your-daemon-funnel>.ts.net
-SOUPZ_TAILSCALE_WEB_URL=https://soupz.vercel.app
+SOUPZ_TAILSCALE_WEB_URL=https://<your-dashboard>.ts.net
 
 # Optional: deep orchestration reliability defaults (recommended)
 SOUPZ_DEEP_WORKER_SAFE_MAX=8
@@ -182,20 +164,9 @@ PATH_GEMINI_CLI=/path/to/gemini-cli
 
 ## 4. First Run
 
-1. Start the daemon:
-   ```bash
-   npm run dev:web
-   ```
-
-2. Open your browser to `http://localhost:7534`
-
-3. Sign in with Google or GitHub
-
-4. Note the 9-character pairing code displayed in the terminal
-
-5. From another device or browser, visit `soupz.vercel.app/code` and enter the code
-
-6. You're paired! Start chatting with AI agents
+1. Run `npx soupz-cli` inside a project. Check that the file tree matches that folder.
+2. On the laptop open `http://localhost:7533` or the printed custom address.
+3. For phone access start with `--lan` or `--cloud`, scan the QR within five minutes and reload the dashboard to check your session.
 
 ### Restarting Cleanly
 
@@ -224,11 +195,11 @@ If UI/runtime behavior appears stale after changes:
 
 ### Vercel
 
-The dashboard is deployed on Vercel:
+Vercel serves the landing page and docs. The running daemon serves the workspace.
 
 1. Push to GitHub
 2. Connect your repo to Vercel at [vercel.com](https://vercel.com)
-3. Set environment variables (VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY) in project settings
+3. Use the dashboard Vite build without Supabase credentials
 4. Vercel auto-deploys on push to `main`
 
 The daemon always runs locally on the user's machine (`npx soupz-cli` or `npm run dev:web`).
@@ -244,30 +215,11 @@ npm install
 - Check port 7533 is available: `lsof -i :7533`
 - Change port: `SOUPZ_REMOTE_PORT=8000 npx soupz-cli`
 
-### Pairing code not showing
-- Ensure daemon is running: `npm run dev:web`
-- Check browser console for errors
-- Verify Supabase credentials in `.env`
+### Phone cannot connect
 
-### Pairing code was accepted but now appears invalid
-- This can happen if a one-time code was consumed already.
-- Generate/refresh pairing state by restarting `npm run dev:web`.
-- Re-open `soupz.vercel.app/code` and use the latest code shown in terminal.
-
-### Free tunnel URL not shown
-- Install Cloudflare Tunnel: `brew install cloudflared`
-- Ensure tunnel startup is enabled: `SOUPZ_ENABLE_FREE_TUNNELS=1 npm run dev:web`
-- If you intentionally want local-only behavior, disable with `SOUPZ_ENABLE_FREE_TUNNELS=0`
-- After startup, use the printed `https://<subdomain>.trycloudflare.com/code` URL for mobile pairing
-
-### Tailscale tunnel mode
-- Set `SOUPZ_TUNNEL_PROVIDER=tailscale`.
-- Set `SOUPZ_TAILSCALE_DAEMON_URL=https://<your-daemon-funnel>.ts.net`.
-- Optional: set `SOUPZ_TAILSCALE_WEB_URL` (defaults to `SOUPZ_APP_URL` or `https://soupz.vercel.app`).
-- Start normally with `npm run dev:web`; runtime pairing config will use your Tailscale daemon URL.
-
-Compatibility note:
-- `soupz.vercel.app/connect` still works as a legacy alias.
+- The laptop-only default does not display a QR. Use `--lan` or `--cloud`.
+- Scan the latest QR. Each code works once. You can also enter the code at `/code` on the phone address printed in the terminal.
+- For LAN access check Wi-Fi isolation and your firewall. For cloud access check that SSH can reach Pinggy.
 
 ### OAuth login fails
 - Verify redirect URIs match exactly in Google Cloud Console / GitHub settings

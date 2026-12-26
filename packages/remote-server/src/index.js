@@ -18,6 +18,7 @@ import {
     ctx,
     supabase,
     REPO_ROOT,
+    PACKAGE_ROOT,
     CLI_ENTRY,
     DEFAULT_PORT,
     MAX_FILE_SIZE,
@@ -34,6 +35,7 @@ import {
     _orderStarters,
     getSystemHealth,
     getLocalIPs,
+    getTunnelBaseUrls,
     getConnections,
     isValidSession,
     isLocalRequest,
@@ -700,6 +702,43 @@ app.post('/command', (req, res) => {
     // Commands are handled asynchronously and results pushed via WebSocket
 });
 
+// Both listeners share this public shell. Only ship Vite output, never the workspace.
+const dashboard = join(PACKAGE_ROOT, 'packages/dashboard/build');
+app.use('/api', (req, res) => res.status(404).json({ error: 'Unknown API route' }));
+app.get('*', (req, res) => {
+    const path = req.params[0];
+    if (/^\/api(?:\/|$)/i.test(path)) return res.status(404).json({ error: 'Unknown API route' });
+    if (path.includes('\\') || path.includes('\0') || path.split('/').some(part => part.startsWith('.'))) {
+        return res.sendStatus(404);
+    }
+    const asset = /^\/assets\/[\w.-]+$/.test(path);
+    // External model code runs only in an opaque, sandboxed frame without daemon access.
+    if (path === '/tts.html') {
+        res.set('Content-Security-Policy', "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' https://esm.sh https://cdn.jsdelivr.net; connect-src https://huggingface.co https://cdn-lfs.huggingface.co https://cas-bridge.xethub.hf.co https://cdn.jsdelivr.net https://esm.sh; worker-src blob:; frame-ancestors 'self'; base-uri 'none'");
+        return res.sendFile('tts.html', { root: dashboard });
+    }
+    const manifest = path === '/manifest.json';
+    if (!asset && !manifest && path !== '/index.html' && (extname(path) || path.startsWith('/assets/'))) {
+        return res.sendStatus(404);
+    }
+    // Some browsers require an explicit WebSocket scheme even for same-origin sockets.
+    const origin = [`http://localhost:${ctx.activePort}`, `http://127.0.0.1:${ctx.activePort}`,
+        ...ctx.lanOrigins, ...getTunnelBaseUrls()].find(url => {
+        try { return new URL(url).host === req.headers.host; } catch { return false; }
+    });
+    const socket = origin ? ' ' + new URL(origin).origin.replace(/^http/, 'ws') : '';
+    res.set({
+        'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'${socket}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
+        'Referrer-Policy': 'no-referrer',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': asset ? 'public, max-age=31536000, immutable' : 'no-cache',
+    });
+    const file = asset || manifest ? path.slice(1) : 'index.html';
+    res.sendFile(file, { root: dashboard, lastModified: asset, etag: asset }, err => {
+        if (err && !res.headersSent) res.set('Cache-Control', 'no-store').sendStatus(404);
+    });
+});
+
 // Express's default errors (including malformed JSON) expose local file paths.
 app.use((err, req, res, next) => {
     if (res.headersSent || isLocalRequest(req)) return next(err);
@@ -878,7 +917,7 @@ wss.on('connection', (ws, req) => {
                         name: 'xterm-256color',
                         cols: msg.cols || 80,
                         rows: msg.rows || 24,
-                        cwd: msg.cwd || process.cwd(),
+                        cwd: msg.cwd || REPO_ROOT,
                         env: process.env,
                     });
                     const terminal = { id, proc, buffer: [], listeners: new Set([ws]), createdAt: Date.now(), lastActivity: Date.now() };
@@ -1094,15 +1133,16 @@ async function registerMachine() {
 async function runShadowSync() {
     if (!supabase) return;
     const root = REPO_ROOT;
+    if (root === os.homedir()) return;
     try {
         let branch = 'main';
         let headSha = '';
         try {
-            branch = execSync('git branch --show-current', { cwd: root, timeout: 2000 }).toString().trim() || 'main';
-            headSha = execSync('git rev-parse HEAD', { cwd: root, timeout: 2000 }).toString().trim();
+            branch = execSync('git branch --show-current', { cwd: root, stdio: 'pipe', timeout: 2000 }).toString().trim() || 'main';
+            headSha = execSync('git rev-parse HEAD', { cwd: root, stdio: 'pipe', timeout: 2000 }).toString().trim();
         } catch {}
 
-        const out = execSync('git status --porcelain', { cwd: root, timeout: 3000 }).toString();
+        const out = execSync('git status --porcelain', { cwd: root, stdio: 'pipe', timeout: 3000 }).toString();
         const dirtyFiles = out.split('\n').filter(Boolean).map(l => ({
             status: l.slice(0, 2).trim(),
             path: l.slice(3).trim(),
@@ -1205,7 +1245,7 @@ async function executeCommand(cmd) {
                 const tree = await buildFileTree(root, root);
                 let changedFiles = [];
                 try {
-                    const out = execSync('git status --porcelain', { cwd: root, timeout: 3000 }).toString();
+                    const out = execSync('git status --porcelain', { cwd: root, stdio: 'pipe', timeout: 3000 }).toString();
                     changedFiles = out.split('\n').map((line) => line.trimEnd()).filter(Boolean);
                 } catch { /* not a git repo */ }
                 result = { tree, changedFiles };
@@ -1443,6 +1483,8 @@ async function runAgentPrompt({ prompt, agentId = 'auto', mode, cwd: workDir }, 
 function stopServer() {
     clearInterval(ctx.codeRefreshTimer);
     ctx.codeRefreshTimer = null;
+    ctx.codeRefreshCallback = null;
+    ctx.lanOrigins.clear();
     stopRuntimeServices();
 
     // Reap spawned agent processes. Without this the event loop never drains.
@@ -1494,14 +1536,14 @@ function stopServer() {
 
 export function startRemoteServer(port = DEFAULT_PORT, opts = {}) {
     ctx.silentMode = !!opts.silent;
-    ctx.webappBaseUrl = opts.webapp || process.env.SOUPZ_APP_URL || ctx.webappBaseUrl;
+    ctx.webappBaseUrl = opts.webapp || process.env.SOUPZ_APP_URL || null;
     return new Promise((resolve, reject) => {
         // Bind to loopback by default. This daemon exposes shell and filesystem
         // access, so listening on every interface hands it to everyone on the
         // network — college wifi, a cafe, a hotel. Set SOUPZ_BIND_HOST=0.0.0.0
         // to opt into direct LAN pairing on a network you actually trust; the
         // Supabase relay path keeps working either way.
-        const bindHost = process.env.SOUPZ_BIND_HOST || '127.0.0.1';
+        const bindHost = opts.lan ? '0.0.0.0' : process.env.SOUPZ_BIND_HOST || '127.0.0.1';
 
         // `server` is a module-level singleton, so an `.on('error')` added per
         // call would accumulate across repeated start/stop cycles.
@@ -1532,6 +1574,9 @@ export function startRemoteServer(port = DEFAULT_PORT, opts = {}) {
                 return;
             }
             const localIPs = getLocalIPs();
+            ctx.lanOrigins = new Set(localIPs
+                .filter(ip => !ip.includes(':') && (bindHost === '0.0.0.0' || bindHost === '::' || bindHost === ip))
+                .map(ip => new URL(`http://${ip}:${port}`).origin));
             await startCodeAutoRefresh();
             startRuntimeServices();
             // Model probing can be slow on machines with many CLIs; skip it in silent/test runs.

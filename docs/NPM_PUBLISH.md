@@ -23,10 +23,10 @@ Ensure the root `package.json` is configured correctly:
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/soupz/cli.git"
+    "url": "git+https://github.com/Soham-Prajapati/soupz-cli.git"
   },
-  "bugs": { "url": "https://github.com/soupz/cli/issues" },
-  "homepage": "https://github.com/soupz/cli#readme",
+  "bugs": { "url": "https://github.com/Soham-Prajapati/soupz-cli/issues" },
+  "homepage": "https://github.com/Soham-Prajapati/soupz-cli#readme",
   "main": "bin/soupz.js",
   "engines": {
     "node": ">=18"
@@ -105,6 +105,8 @@ jest.config.js
 This ensures the published package is small and contains only runtime dependencies.
 
 ## Step 3: Test locally with npm pack
+
+The root prepack hook runs `npm run build:dashboard` before packing. Check for `packages/dashboard/build/index.html` and its assets.
 
 Before publishing, create a local tarball to verify contents:
 

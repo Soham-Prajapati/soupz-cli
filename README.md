@@ -16,7 +16,7 @@ Or run it once without installing: `npx soupz-cli`. This is pre-1.0 software, so
 ## How it works
 
 1. `soupz-cli` starts an Express and WebSocket daemon on your computer.
-2. The daemon creates a short-lived pairing code and can open the configured browser app.
+2. The daemon opens its bundled dashboard. The hosted [Soupz site](https://soupz.vercel.app) provides setup instructions and docs.
 3. An authenticated browser can work with files, git, terminals, and orders inside the daemon's allowed roots.
 4. Agent requests are passed to an installed provider CLI. Fleet mode can run several local CLI processes and synthesize their results.
 
@@ -26,7 +26,7 @@ The main pieces are:
 - `packages/remote-server/` — authenticated HTTP/WebSocket server, terminal, workspace, and pairing routes.
 - `src/agents/` and `defaults/agents/` — provider adapters and specialist definitions.
 - `src/session/` — REPL commands, orchestration, fleet state, and the local Meter.
-- `packages/dashboard/` — browser interface used by the hosted app and local development.
+- `packages/dashboard/` — browser interface bundled into the CLI and built separately for the website.
 
 ## Requirements
 
@@ -47,11 +47,17 @@ Specialists such as `architect`, `dev`, and `researcher` are prompt wrappers. Th
 
 ## First run
 
-```bash
-soupz-cli
-```
+Run `npx soupz-cli` **inside the project folder**. The daemon serves the dashboard, API and WebSocket at the same address. No Supabase account or separate web server is needed.
 
-This starts the daemon and interactive REPL. By default it listens on `127.0.0.1:7533` and opens the browser app. Use the displayed QR code or enter the nine-character pairing code in the browser.
+| Device | Command | How to connect |
+| --- | --- | --- |
+| Laptop | `npx soupz-cli` | Open the printed address, normally `http://localhost:7533`. Local access signs you in automatically. |
+| Phone on trusted Wi-Fi | `npx soupz-cli --lan` | Scan the terminal QR. It opens the laptop’s LAN address over unencrypted HTTP. |
+| Phone on another network | `npx soupz-cli --cloud` | Scan the QR for the HTTPS tunnel. Keep the CLI and tunnel running. |
+
+Use `--port 8000` to change the port or `--no-open` to skip browser launch. Phone links contain a single-use, nine-character code valid for five minutes. To pair manually, open the printed phone address at `/code` and enter the latest code. Reloading the dashboard reuses the session until expiry or daemon restart. Keep links and codes private.
+
+The launch folder supplies files, git, terminals and agent runs. Starting in your home folder skips recursive indexing and watching. Select a project folder or restart from it. A folder without Git works too.
 
 ## Daily commands
 
@@ -89,9 +95,9 @@ Prefer environment variables for configuration. Do not put credentials in tracke
 | --- | --- | --- |
 | `SOUPZ_REMOTE_PORT` / `--port` | `7533` | Daemon port. The CLI flag takes precedence. |
 | `SOUPZ_BIND_HOST` | `127.0.0.1` | Bind address. Setting `0.0.0.0` explicitly exposes the daemon to the network. |
-| `SOUPZ_APP_URL` | hosted Soupz browser app | Browser and pairing base URL; also added to the origin allowlist. |
+| `SOUPZ_APP_URL` | daemon address | Override with a separately hosted dashboard. Its exact origin is trusted. Its CSP and transport must allow access to the daemon. |
 | `SOUPZ_ALLOWED_ORIGINS` | built-in local and app origins | Comma-separated additional allowed browser origins. |
-| `SOUPZ_ALLOWED_ROOTS` | home, repository, and daemon working directory | Colon-separated base paths that may be selected as workspace roots. |
+| `SOUPZ_ALLOWED_ROOTS` | home and launch folder | Colon-separated base paths that may be selected as workspace roots. |
 | `SOUPZ_REDUCE_MOTION=1` / `--no-motion` | off | Disable terminal animation. CI, redirected output, `NO_COLOR`, and `TERM=dumb` also disable it. |
 | `SOUPZ_SHOW_CODE_TIMER=1` | off | Show the pairing-code countdown in a capable TTY. |
 | `SOUPZ_SUPABASE_URL`, `SOUPZ_SUPABASE_KEY` | unset | Configure the optional Supabase-backed remote path. Values are credentials/configuration and must stay out of git. |
@@ -100,7 +106,7 @@ Runtime data is written under `~/.soupz-cli/`. Older `~/.soupz-agents/` data is 
 
 ## Privacy and security boundaries
 
-- The daemon binds to loopback by default. LAN access is an explicit `SOUPZ_BIND_HOST=0.0.0.0` choice; use it only on a network you trust.
+- The daemon binds to loopback by default. Use `--lan` only on a network you trust.
 - Tunnel traffic always needs a pairing code or token. `--cloud` and `/tunnel` use a separate port that is never treated as local. If you run your own tunnel (ngrok, cloudflared, Tailscale Funnel), point it at the `tunnelPort` shown by `curl http://localhost:7533/api/system/pairing-config`, not at the main port: a proxy that hides its forwarding headers there would look like local use.
 - Direct browser-to-daemon sessions keep transport on the selected local network path. Remote relay sessions can write commands and responses, including prompt or file text, to the configured Supabase tables in transit. That relay is not end-to-end encrypted.
 - Every invoked provider CLI sends prompts and context according to that provider's behavior and terms. Soupz cannot make an external provider local.
@@ -124,8 +130,11 @@ Run `soupz-cli agents` before the first session to confirm definitions load and 
 git clone https://github.com/Soham-Prajapati/soupz-cli.git
 cd soupz-cli
 npm install
+npm run build:dashboard
 npm run dev
 ```
+
+Run `npm run build:dashboard` after dashboard changes. The `prepack` hook runs it automatically for `npm pack` and publishing. Only the built dashboard in `packages/dashboard/build/` ships. End users do not run Vite. The first neural read-aloud request loads Kokoro in a sandboxed frame from esm.sh and downloads model data from Hugging Face. Browser speech is the fallback.
 
 From a checkout, use `node bin/soupz.js` in place of `soupz-cli`.
 
@@ -149,7 +158,7 @@ Run `soupz-cli agents`, install one supported CLI from its provider, authenticat
 
 **The browser cannot connect**
 
-Confirm the daemon is running, the browser origin is allowed, and the displayed code has not expired. If you changed the port, use the same port throughout the connection. Keep loopback binding unless LAN access is intentional.
+Use the address printed by the running CLI. On a phone scan a fresh QR and check that the network allows access to the laptop. If you changed the port, use the same port throughout the connection. Keep loopback binding unless LAN access is intentional.
 
 **Port 7533 is already in use**
 
