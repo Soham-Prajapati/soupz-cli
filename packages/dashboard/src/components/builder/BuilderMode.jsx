@@ -3,8 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Send, Square, Copy, CheckCheck, Volume2, VolumeX, User, Loader2, RotateCcw, ChevronDown, Check } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { CLI_AGENTS, SPECIALISTS, BUILD_MODES, getAgentById } from '../../lib/agents';
-import { getAutoSelection } from '../../lib/routing';
-import { checkAgentAvailability, cancelOrder, getDevServerUrl } from '../../lib/daemon';
+import { cancelOrder, getDevServerUrl } from '../../lib/daemon';
 import { useKokoroTTS } from '../../hooks/useKokoroTTS';
 
 const STORAGE_KEY = 'soupz_builder_history';
@@ -114,21 +113,8 @@ export default function BuilderMode({ daemon }) {
     if (!text || isStreaming) return;
     setInput('');
 
-    let effectiveAgentId = agentId;
-    let autoLabel = null;
-
-    if (agentId === 'auto') {
-      try {
-        const avail = await checkAgentAvailability();
-        const availMap = avail?.simple || avail;
-        const { cliAgent, fallbackReason } = await getAutoSelection(text, availMap, true);
-        effectiveAgentId = cliAgent;
-        autoLabel = `Auto → ${getAgentById(cliAgent)?.name || cliAgent}${fallbackReason ? ` (${fallbackReason})` : ''}`;
-      } catch {
-        effectiveAgentId = 'gemini';
-        autoLabel = 'Auto → Gemini (fallback)';
-      }
-    }
+    const effectiveAgentId = agentId;
+    const autoLabel = null;
 
     const aiMsg = { id: Date.now() + 1, role: 'ai', content: '', agentId: effectiveAgentId, autoLabel, streaming: true };
     setMessages(prev => [...prev, { id: Date.now(), role: 'user', content: text }, aiMsg]);
@@ -152,9 +138,17 @@ export default function BuilderMode({ daemon }) {
         } catch {
           agentModels = {};
         }
-        const orderId = await daemon.sendPrompt({
+        await daemon.sendPrompt({
           prompt: text,
           agentId: effectiveAgentId,
+          onOrder: order => {
+            setCurrentOrderId(order.id);
+            const route = order.fallback
+              ? `Auto → ${order.fallback.from} failed (${order.fallback.message}). Retrying with ${order.runAgent}`
+              : agentId === 'auto' && order.runAgent ? `Auto → ${order.runAgent}` : '';
+            const label = order.waiting ? `${route} Still waiting for ${order.runAgent}. You can stop this run.` : route;
+            setMessages(prev => prev.map(m => m.id === aiMsg.id ? { ...m, agentId: order.runAgent || m.agentId, autoLabel: label } : m));
+          },
           buildMode,
           modelTier,
           selectedModel: agentModels?.[effectiveAgentId] || undefined,
@@ -162,10 +156,9 @@ export default function BuilderMode({ daemon }) {
         }, chunk => {
           setMessages(prev => prev.map(m => m.id === aiMsg.id ? { ...m, content: m.content + chunk } : m));
         });
-        setCurrentOrderId(orderId);
       }
     } catch (err) {
-      setMessages(prev => prev.map(m => m.id === aiMsg.id ? { ...m, content: `Error: ${err.message}` } : m));
+      setMessages(prev => prev.map(m => m.id === aiMsg.id ? { ...m, content: m.content + `Error: ${err.message}` } : m));
     } finally {
       setMessages(prev => prev.map(m => m.id === aiMsg.id ? { ...m, streaming: false } : m));
       setIsStreaming(false);

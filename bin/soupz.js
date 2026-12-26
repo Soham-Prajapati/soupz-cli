@@ -2,7 +2,7 @@
 
 // ─── Memory Boost ───────────────────────────────────────────────────────────
 // If we haven't boosted the heap memory yet, re-spawn with 4GB.
-if (process.env.SOUPZ_BOOSTED !== 'true' && (!process.env.NODE_OPTIONS || !process.env.NODE_OPTIONS.includes('--max-old-space-size'))) {
+if (process.argv[2] !== 'ask' && process.env.SOUPZ_BOOSTED !== 'true' && (!process.env.NODE_OPTIONS || !process.env.NODE_OPTIONS.includes('--max-old-space-size'))) {
     const { spawnSync } = await import('child_process');
     const env = { 
         ...process.env, 
@@ -27,7 +27,7 @@ const VERSION = JSON.parse(readFileSync(PACKAGE_JSON_PATH, 'utf8')).version;
 
 // Auto-import agents on startup (silent)
 ensureDirectories();
-autoImport();
+if (process.argv[2] !== 'ask') autoImport();
 
 import meow from 'meow';
 
@@ -53,6 +53,7 @@ const cli = meow(`
       --help, -h                    Show this help menu
 `, {
     importMeta: import.meta,
+    argv: process.argv[2] === 'ask' ? ['ask'] : process.argv.slice(2),
     version: `soupz-cli v${VERSION}`,
     flags: {
         lan: { type: 'boolean' },
@@ -126,12 +127,10 @@ if (command === 'supabase' || command === 'sync') {
 }
 
 if (command === 'ask') {
-    await handleAsk(args);
-    process.exit(0);
+    await handleAsk(process.argv.slice(3));
+} else {
+    await startDaemon(options);
 }
-
-// Default: start the local daemon
-await startDaemon(options);
 
 // ─── Daemon ───────────────────────────────────────────────────────────────────
 
@@ -378,9 +377,11 @@ async function handleAsk([agentId, promptStr, ...restArgs]) {
     const spawner = new AgentSpawner(registry);
 
     let forcedModel = null;
+    let raw = false;
     const promptTokens = [];
     for (let i = 0; i < restArgs.length; i++) {
         const token = restArgs[i];
+        if (token === '--raw') { raw = true; continue; }
         if (token === '--model' && restArgs[i + 1]) {
             forcedModel = String(restArgs[i + 1] || '').trim() || null;
             i += 1;
@@ -391,17 +392,35 @@ async function handleAsk([agentId, promptStr, ...restArgs]) {
 
     const fullPrompt = [promptStr, ...promptTokens].join(' ');
 
-    // The remote-server reads stdout/stderr directly
-    spawner.on('output', (id, data) => {
-        if (data.type === 'stderr') process.stderr.write(data.text + '\n');
-        else process.stdout.write(data.text + '\n');
-    });
-
+    const { readyTools, noReadyMessage } = await import('../src/agents/runtime.js');
+    const { explainAgentSelection } = await import('../src/agents/routing.js');
+    const ready = agentId === 'auto' ? readyTools(registry).map(a => a.id) : [];
+    const selected = agentId === 'auto' ? explainAgentSelection(fullPrompt, ready).agent : agentId;
+    if (raw) spawner.on('raw', (_, line) => process.stderr.write(line));
+    spawner.on('output', (_, data) => process.stdout.write(data.text));
+    spawner.on('waiting', id => console.error(`Still waiting for ${id}. Press Ctrl+C to cancel.`));
+    const cancel = () => spawner.killAll();
+    process.once('SIGTERM', cancel);
+    process.once('SIGINT', cancel);
     try {
-        await spawner.run(agentId, fullPrompt, process.cwd(), { model: forcedModel });
+        if (!selected) throw new Error(noReadyMessage());
+        if (agentId === 'auto') console.error('Auto → ' + selected);
+        let answer;
+        try {
+            answer = await spawner.run(selected, fullPrompt, process.cwd(), { model: forcedModel });
+        } catch (error) {
+            const next = ready.find(id => id !== selected);
+            if (!next || !error.retryable) throw error;
+            console.error(`${selected}: ${error.message}. Retrying with ${next}.`);
+            answer = await spawner.run(next, fullPrompt, process.cwd());
+        }
+        if (!answer.endsWith('\n')) process.stdout.write('\n');
     } catch (e) {
-        process.stderr.write(`\n✖ Agent error: ${e.message}\n`);
-        process.exit(1);
+        process.stderr.write(`✖ Agent error: ${e.message}\n`);
+        process.exitCode = e.exitCode || 1;
+    } finally {
+        process.off('SIGTERM', cancel);
+        process.off('SIGINT', cancel);
     }
 }
 

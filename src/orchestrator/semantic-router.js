@@ -2,7 +2,8 @@ import { EventEmitter } from 'events';
 import { execFile } from 'child_process';
 import { callApiProvider, getBestApiProvider } from '../providers/api-runner.js';
 
-const COPILOT_ROUTING_MODEL = process.env.SOUPZ_COPILOT_ROUTING_MODEL || 'gpt-4.1';
+import { readyTools, getAgentRuntimeReadiness } from '../agents/runtime.js';
+import { explainAgentSelection } from '../agents/routing.js';
 
 export class SemanticRouter extends EventEmitter {
     constructor(registry, contextManager, memory) {
@@ -10,9 +11,8 @@ export class SemanticRouter extends EventEmitter {
         this.registry = registry;
         this.context = contextManager;
         this.memory = memory;
-        // Auto mode keeps routing provider-neutral: API provider -> Copilot -> rules.
-        this.routerMode = process.env.SOUPZ_ROUTER || 'auto'; // auto | copilot
-        
+        this.routerMode = process.env.SOUPZ_ROUTER || 'local';
+
         this.semanticPatterns = {
             design: /\b(pretty|beautiful|ui|ux|interface|layout|design|wireframe|mockup|visual|aesthetic|user.?flow|screen|component|svg|icon|logo|brand|color|palette|typography|award|prototype|landing.?page|css|animation|gsap)\b/i,
             architecture: /\b(architect|system|design|structure|pattern|scalab|distributed|microservice|api|database|infra)\b/i,
@@ -69,7 +69,8 @@ Task: ${prompt.slice(0, 400)}
 Answer:`;
 
         return new Promise((resolve) => {
-            const proc = execFile('gh', ['copilot', '--model', COPILOT_ROUTING_MODEL, '-p', routingPrompt, '--allow-all-tools'], {
+            const model = process.env.SOUPZ_COPILOT_ROUTING_MODEL;
+            execFile('copilot', ['--silent', ...(model ? ['--model', model] : []), '-p', routingPrompt, '--allow-all-tools'], {
                 timeout: 30000,
                 maxBuffer: 1024 * 64,
             }, (err, stdout) => {
@@ -86,31 +87,14 @@ Answer:`;
         });
     }
 
-    /** Try AI routing with neutral priority: API provider first, then Copilot, then rules. */
     async _smartRoute(prompt, candidates) {
-        const mode = this.routerMode;
-
-        // In auto mode, use API providers first (often Gemini/OpenAI/Anthropic) before CLI-specific routers.
-        if (mode === 'auto') {
-            const apiProvider = getBestApiProvider('fast');
-            if (apiProvider) {
-                const apiResult = await this._aiRouteViaApi(prompt, candidates, apiProvider);
-                if (apiResult) return apiResult;
-            }
+        if (this.routerMode === 'api') {
+            const provider = getBestApiProvider('fast');
+            if (provider) return this._aiRouteViaApi(prompt, candidates, provider);
         }
-
-        if (mode === 'copilot' || mode === 'auto') {
-            const copilotResult = await this._aiRouteCopilot(prompt, candidates);
-            if (copilotResult) return copilotResult;
+        if (this.routerMode === 'copilot' && getAgentRuntimeReadiness('copilot').ready) {
+            return this._aiRouteCopilot(prompt, candidates);
         }
-
-        // Last resort fallback for non-auto modes.
-        const apiProvider = getBestApiProvider('fast');
-        if (apiProvider) {
-            const apiResult = await this._aiRouteViaApi(prompt, candidates, apiProvider);
-            if (apiResult) return apiResult;
-        }
-
         return null;
     }
 
@@ -119,81 +103,14 @@ Answer:`;
         return this._routeRuleBased(prompt, options);
     }
 
-    /** Full AI-powered routing — Copilot primary, rules last */
     async routeAI(prompt, options = {}) {
-        const agents = this.registry.headless();
-        if (agents.length === 0) return null;
-
-        if (options.forceAgent) {
-            const agent = this.registry.get(options.forceAgent);
-            if (agent?.available && agent?.headless) {
-                return { agent: options.forceAgent, reason: 'User override', confidence: 1.0, method: 'override' };
-            }
+        const agents = readyTools(this.registry);
+        if (!agents.length) return null;
+        if (!options.forceAgent && agents.length > 1) {
+            const choice = await this._smartRoute(prompt, agents);
+            if (choice) return { ...choice, reason: 'AI router', confidence: 0.9, alternatives: [] };
         }
-
-        const pref = this.memory?.getPreference(prompt);
-        if (pref) {
-            const prefAgent = this.registry.get(pref);
-            if (prefAgent?.available && prefAgent?.headless) {
-                return { agent: pref, reason: `Learned preference: ${pref}`, confidence: 0.9, method: 'memory' };
-            }
-        }
-
-        // Smart engine preference: Gemini for UI/design, Copilot for dev/coding
-        const engineHint = await this._getEnginePreference(prompt);
-
-        const aiResult = await this._smartRoute(prompt, agents);
-        if (aiResult) {
-            // If AI picked a generic engine, apply the UI/dev preference
-            const finalAgent = engineHint && agents.find(a => a.id === engineHint)?.available
-                ? engineHint : aiResult.agent;
-            return {
-                agent: finalAgent,
-                reason: `${aiResult.method === 'copilot-ai' ? '🐙 Copilot' : '🤖 AI'} picked: ${aiResult.name}${engineHint ? ` (${engineHint} preferred)` : ''}`,
-                confidence: aiResult.method === 'copilot-ai' ? 0.95 : 0.85,
-                method: aiResult.method,
-                alternatives: [],
-            };
-        }
-
-        // Rule-based fallback with engine preference baked in
-        const ruleResult = this._routeRuleBased(prompt, options);
-        if (ruleResult && engineHint) {
-            const preferred = agents.find(a => a.id === engineHint);
-            if (preferred?.available) ruleResult.agent = engineHint;
-        }
-        return ruleResult;
-    }
-
-    /** Determine engine preference: Gemini for UI/design, Copilot for dev/building.
-    *  Uses Copilot first, then rules (last resort) */
-    async _getEnginePreference(prompt) {
-        const enginePrompt = `Classify this task as either "gemini" (UI, design, CSS, visual, styling, layout, frontend aesthetics) or "copilot" (coding, building, debugging, API, backend, testing, deployment, config). Reply with ONLY one word: gemini or copilot.
-
-Task: ${prompt.slice(0, 300)}
-Answer:`;
-
-        // Layer 1: Copilot Claude Sonnet
-        try {
-            const result = await new Promise((resolve, reject) => {
-                execFile('gh', ['copilot', '--model', COPILOT_ROUTING_MODEL, '-p', enginePrompt, '--allow-all-tools'], {
-                    timeout: 10000, maxBuffer: 1024 * 4,
-                }, (err, stdout) => {
-                    if (err) { reject(err); return; }
-                    const answer = stdout.trim().toLowerCase().replace(/[^a-z]/g, '');
-                    if (answer.includes('gemini')) resolve('gemini');
-                    else if (answer.includes('copilot')) resolve('copilot');
-                    else reject(new Error('unclear'));
-                });
-            });
-            return result;
-        } catch { /* fall through */ }
-
-        // Simple keyword rules (last resort)
-        const lower = prompt.toLowerCase();
-        if (/\b(ui|ux|design|layout|css|style|visual|color|animation|landing.?page|mockup|wireframe|aesthetic|beautiful|pretty|font|typography|responsive|tailwind)\b/i.test(lower)) return 'gemini';
-        if (/\b(fix|bug|implement|code|refactor|debug|api|endpoint|database|auth|jwt|test|deploy|docker|ci|build|config|install|npm|git|migration|schema|backend|server|middleware)\b/i.test(lower)) return 'copilot';
-        return null;
+        return this._routeRuleBased(prompt, options);
     }
 
     /** Full AI-powered persona routing — Copilot primary, rules fallback */
@@ -222,60 +139,11 @@ Answer:`;
 
     /** Rule-based agent/tool routing (fallback when all AI unavailable) */
     _routeRuleBased(prompt, options = {}) {
-        const agents = this.registry.headless();
-        if (agents.length === 0) return null;
-
-        if (options.forceAgent) {
-            const agent = this.registry.get(options.forceAgent);
-            if (agent?.available && agent?.headless) {
-                return { agent: options.forceAgent, reason: 'User override', confidence: 1.0, method: 'rules' };
-            }
-        }
-
-        const pref = this.memory?.getPreference(prompt);
-        if (pref) {
-            const prefAgent = this.registry.get(pref);
-            if (prefAgent?.available && prefAgent?.headless) {
-                return { agent: pref, reason: `Learned preference: ${pref}`, confidence: 0.9, method: 'memory' };
-            }
-        }
-
-        const lower = prompt.toLowerCase();
-        const recentContext = this.context?.getRecentMessages(5) || [];
-        const scores = agents.map((agent) => {
-            let score = agent.grade || 50;
-            const keywords = agent.routing_keywords || [];
-            for (const kw of keywords) {
-                if (lower.includes(kw.toLowerCase())) score += 15;
-            }
-            const caps = agent.capabilities || [];
-            for (const [category, pattern] of Object.entries(this.semanticPatterns)) {
-                if (pattern.test(prompt)) {
-                    if (caps.includes(category)) score += 25;
-                    if (caps.includes(`${category}-expert`)) score += 35;
-                    if (category === 'design' && caps.includes('code')) score += 10;
-                }
-            }
-            if (recentContext.length > 0) {
-                const lastAgent = recentContext[recentContext.length - 1]?.agent;
-                if (lastAgent === agent.id) score += 20;
-            }
-            if (caps.includes('coding') && /\b(fix|implement|refactor|debug|code)\b/i.test(prompt)) score += 20;
-            if (caps.includes('research') && /\b(explain|research|what|why|how)\b/i.test(prompt)) score += 20;
-            if (caps.includes('shell') && /\b(command|terminal|git|docker|run)\b/i.test(prompt)) score += 20;
-            score += Math.min((agent.usage_count || 0) * 0.5, 10);
-            return { agent: agent.id, score, name: agent.name };
-        });
-        scores.sort((a, b) => b.score - a.score);
-        const best = scores[0];
-        const confidence = scores.length >= 2 ? Math.min((best.score - scores[1].score) / 50, 1.0) : 1.0;
-        return {
-            agent: best.agent,
-            reason: `Best match: ${best.name} (score: ${best.score.toFixed(1)})`,
-            confidence,
-            method: 'rules',
-            alternatives: scores.slice(1, 3).map(s => ({ agent: s.agent, score: s.score })),
-        };
+        const ids = readyTools(this.registry).map(a => a.id);
+        if (!ids.length) return null;
+        if (ids.includes(options.forceAgent)) return { agent: options.forceAgent, reason: 'User override', confidence: 1, method: 'rules' };
+        const result = explainAgentSelection(prompt, ids);
+        return { ...result, reason: result.justification.reason, alternatives: result.justification.candidates.slice(1) };
     }
 
     _routePersonaRuleBased(prompt) {

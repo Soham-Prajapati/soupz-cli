@@ -1332,6 +1332,9 @@ export async function startDeepOrchestratedOrder(order, runAgent, mcpServers) {
     }
 
     if (workers.length === 0) {
+        order.stderr = 'No ready workers. Check agent sign-in.';
+        order.exitCode = 1;
+        cleanupOrderRuntime(order.id);
         order.status = 'failed';
         order.finishedAt = nowIso();
         pushOrderEvent(order, 'order.failed', { mode: 'deep', reason: 'no_ready_workers' });
@@ -1539,7 +1542,20 @@ export async function startDeepOrchestratedOrder(order, runAgent, mcpServers) {
         nominalSuccessfulWorkers: nominalSuccessfulWorkers.length,
     });
 
-    if (runtime.cancelRequested && successfulWorkers.length === 0) {
+    if (!runtime.cancelRequested && !nominalSuccessfulWorkers.length) {
+        order.stderr ||= workerResults.map(r => r.stderr).filter(Boolean).join('\n') || 'All workers failed';
+        order.exitCode = 1;
+        order.finishedAt = nowIso();
+        order.status = 'failed';
+        pushOrderEvent(order, 'order.failed', { mode: 'deep', message: order.stderr });
+        void persistOrder(order);
+        void archiveOrderResult(order);
+        broadcastOrderUpdate(order);
+        cleanupOrderRuntime(order.id);
+        processOrderQueue();
+        return;
+    }
+    if (runtime.cancelRequested) {
         order.exitCode = 130;
         order.finishedAt = nowIso();
         order.status = 'cancelled';
@@ -1549,6 +1565,7 @@ export async function startDeepOrchestratedOrder(order, runAgent, mcpServers) {
         void archiveOrderResult(order);
         broadcastOrderUpdate(order);
         cleanupOrderRuntime(order.id);
+        processOrderQueue();
         return;
     }
 

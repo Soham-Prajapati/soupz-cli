@@ -3,10 +3,10 @@ name: GitHub Copilot
 id: copilot
 icon: "🐙"
 color: "#6E40C9"
-binary: gh
+binary: copilot
 headless: true
-description: "GitHub Copilot CLI — coding, shell, GitHub. Models: gpt-5.1-codex-mini (free), gpt-5.4, claude-sonnet-4.6"
-output_format: text
+description: "GitHub Copilot CLI — coding, shell, GitHub"
+output_format: json
 capabilities:
   - coding
   - shell
@@ -36,30 +36,13 @@ routing_keywords:
   - pr
   - issue
   - merge
-auth_command: "gh auth login"
-logout_command: "gh auth logout"
-status_command: "gh auth status"
-build_args: ["--allow-all-tools", "--allow-all-paths", "-p", "{prompt}"]
-free_model: "gpt-5.1-codex-mini"
-available_models:
-  free:
-    - "gpt-5.1-codex-mini"
-    - "gpt-5-mini"
-    - "gpt-4.1"
-  premium:
-    - "gpt-5.4"
-    - "gpt-5.3-codex"
-    - "gpt-5.2"
-    - "gpt-5.1-codex"
-    - "gpt-5.1"
-    - "claude-sonnet-4.6"
-    - "claude-opus-4.6"
-    - "gemini-3-pro-preview"
+auth_command: "copilot login"
+build_args: ["--allow-all-tools", "--allow-all-paths", "--output-format", "json", "--stream", "on", "-p", "{prompt}"]
 grade: 78
 usage_count: 0
 ---
 
-# GitHub Copilot — GitHub CLI Agent
+# GitHub Copilot CLI
 
 GitHub-integrated agent for shell commands, DevOps, and GitHub workflows.
 
@@ -95,7 +78,6 @@ GitHub-integrated agent for shell commands, DevOps, and GitHub workflows.
 Copilot can handle most tasks — here's how to maximize it:
 
 **For Complex Code Tasks (normally Claude Code):**
-- Use `claude-sonnet-4.6` or `claude-opus-4.6` model in Copilot
 - Break large refactors into smaller, file-by-file changes
 - Use `@workspace` to provide codebase context
 - Ask for architecture advice before implementing
@@ -120,20 +102,7 @@ Copilot can handle most tasks — here's how to maximize it:
 | Debugging | Copilot |
 
 ## Model Selection
-**Free Models (default):**
-- `gpt-5.1-codex-mini` — Fast, good for shell commands
-- `gpt-4.1` — Balanced quality/speed
-
-**Premium Models (better quality, higher cost):**
-- `gpt-5.4` — Best GPT model for complex tasks
-- `claude-sonnet-4.6` — Claude-quality reasoning in Copilot (RECOMMENDED for complex tasks)
-- `claude-opus-4.6` — Maximum reasoning capability
-
-**Model Selection Strategy:**
-- Quick commands → `gpt-5.1-codex-mini` (free, fast)
-- Standard coding → `gpt-4.1` (free, reliable)
-- Complex logic → `claude-sonnet-4.6` (premium, worth it)
-- Architecture → `claude-opus-4.6` (when Claude Code unavailable)
+Use the configured Copilot default or supply a model ID from the interactive /model picker.
 
 ## Integration Tips
 - Pipe output directly to terminal with `--execute`

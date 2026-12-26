@@ -31,10 +31,10 @@ describe('Copilot agent definition', () => {
     expect(copilot.tier).toBe('freemium');
   });
 
-  it('copilot has freeModel defined', () => {
+  it('copilot uses its own default', () => {
     const copilot = agents.CLI_AGENTS.find(a => a.id === 'copilot');
-    expect(copilot.freeModel).toBeDefined();
-    expect(typeof copilot.freeModel).toBe('string');
+    expect(copilot.binary).toBe('copilot');
+    expect(copilot.freeModel).toBeUndefined();
   });
 
   it('copilot has models array', () => {
@@ -50,11 +50,11 @@ describe('Codex agent definition', () => {
     expect(codex).toBeDefined();
   });
 
-  it('codex has freemium tier and freeModel', () => {
+  it('codex uses its own executable and default', () => {
     const codex = agents.CLI_AGENTS.find(a => a.id === 'codex');
     expect(codex.tier).toBe('freemium');
-    expect(typeof codex.freeModel).toBe('string');
-    expect(codex.freeModel.length).toBeGreaterThan(0);
+    expect(codex.binary).toBe('codex');
+    expect(codex.freeModel).toBeUndefined();
   });
 });
 
@@ -71,10 +71,10 @@ describe('CLI agent definitions', () => {
     }
   });
 
-  it('free/freemium agents have freeModel', () => {
+  it('no assumed free model', () => {
     for (const agent of agents.CLI_AGENTS) {
       if (agent.tier === 'free' || agent.tier === 'freemium') {
-        expect(agent.freeModel).toBeDefined();
+        expect(agent.freeModel).toBeUndefined();
       }
     }
   });
@@ -94,13 +94,8 @@ describe('CLI agent definitions', () => {
     expect(codex.tier).toBe('freemium');
   });
 
-  it('gemini has multiple models', () => {
-    const gemini = agents.CLI_AGENTS.find(a => a.id === 'gemini');
-    expect(gemini.models.length).toBeGreaterThanOrEqual(2);
-    for (const model of gemini.models) {
-      expect(model.id).toBeDefined();
-      expect(model.name).toBeDefined();
-    }
+  it('leaves model discovery to the daemon', () => {
+    for (const agent of agents.CLI_AGENTS) expect(agent.models || []).toEqual([]);
   });
 });
 

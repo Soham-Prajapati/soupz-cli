@@ -1,3 +1,4 @@
+import { clearReadiness, getAgentRuntimeReadiness, tools } from '../agents/runtime.js';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { spawn } from 'child_process';
@@ -24,6 +25,7 @@ export class AuthManager {
     }
 
     getStatus(agentId) {
+        if (tools[agentId]) return { ...this.state[agentId], loggedIn: getAgentRuntimeReadiness(agentId).ready };
         return this.state[agentId] || { loggedIn: false, account: null, lastLogin: null };
     }
 
@@ -48,6 +50,7 @@ export class AuthManager {
                 env: { ...process.env },
             });
             proc.on('close', (code) => {
+                clearReadiness(agentId);
                 if (code === 0) {
                     this.state[agentId] = { loggedIn: true, account: 'default', lastLogin: new Date().toISOString() };
                     saveState(this.state);
@@ -70,6 +73,7 @@ export class AuthManager {
             const [cmd, ...args] = agent.logout_command.split(' ');
             const proc = spawn(cmd, args, { stdio: 'inherit', env: { ...process.env } });
             proc.on('close', (code) => {
+                clearReadiness(agentId);
                 this.state[agentId] = { loggedIn: false, account: null, lastLogin: null };
                 saveState(this.state);
                 resolve(code === 0);
@@ -80,6 +84,7 @@ export class AuthManager {
 
     /** Check auth via the agent's status command */
     async checkAuth(agentId) {
+        if (tools[agentId]) return getAgentRuntimeReadiness(agentId).ready;
         const agent = this.registry.get(agentId);
         if (!agent || !agent.status_command) return false;
         try {
